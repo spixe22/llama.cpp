@@ -2,6 +2,7 @@
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
+#include "ggml-quants.h"
 #include "binary-ops.h"
 #include "simd-gemm.h"
 #include "ggml.h"
@@ -4925,6 +4926,7 @@ static void ggml_compute_forward_set_rows_f32(
     const int64_t ir1 = std::min(ir0 + dr, nr);
 
     ggml_from_float_t const from_float = ggml_get_type_traits_cpu(dst->type)->from_float;
+    GGML_ASSERT(from_float && "set_rows: unsupported dst quantization type for CPU path");
 
     for (int64_t i03 = 0; i03 < ne03; ++i03) {
         for (int64_t i02 = 0; i02 < ne02; ++i02) {
@@ -8127,6 +8129,61 @@ void ggml_compute_forward_top_k(
     }
 }
 
+static inline float ggml_turbo3_centroid_f32(const uint8_t idx) {
+    static const float c[8] = {
+        -0.197220f, -0.111299f, -0.060253f, -0.026873f,
+         0.026873f,  0.060253f,  0.111299f,  0.197220f,
+    };
+    return c[idx & 0x7];
+}
+
+static inline uint8_t ggml_turbo3_get_idx(const block_turbo3_0 & b, const int i) {
+    const uint8_t low2 = (b.qs[i / 4] >> ((i % 4) * 2)) & 0x3;
+    const uint8_t hi1  = (b.signs[i / 8] >> (i % 8)) & 0x1;
+    return low2 | (hi1 << 2);
+}
+
+static inline uint8_t ggml_turbo4_get_idx(const block_turbo4_0 & b, const int i) {
+    const int bit_offset = i * 3;
+    const int byte_idx = bit_offset / 8;
+    const int bit_pos = bit_offset % 8;
+
+    uint16_t raw = b.qs[byte_idx];
+    if (byte_idx + 1 < (int) sizeof(b.qs)) {
+        raw |= (uint16_t) b.qs[byte_idx + 1] << 8;
+    }
+
+    return (raw >> bit_pos) & 0x7;
+}
+
+static inline float ggml_vec_dot_turbo3_f32(const block_turbo3_0 * x, const float * y, const int n) {
+    GGML_ASSERT(n % QK_TURBO3 == 0);
+    float sum = 0.0f;
+    const int nb = n / QK_TURBO3;
+    for (int ib = 0; ib < nb; ++ib) {
+        const float norm = GGML_FP16_TO_FP32(x[ib].norm);
+        const float * yb = y + ib * QK_TURBO3;
+        for (int i = 0; i < QK_TURBO3; ++i) {
+            sum += (norm * ggml_turbo3_centroid_f32(ggml_turbo3_get_idx(x[ib], i))) * yb[i];
+        }
+    }
+    return sum;
+}
+
+static inline float ggml_vec_dot_turbo4_f32(const block_turbo4_0 * x, const float * y, const int n) {
+    GGML_ASSERT(n % QK_TURBO4 == 0);
+    float sum = 0.0f;
+    const int nb = n / QK_TURBO4;
+    for (int ib = 0; ib < nb; ++ib) {
+        const float norm = GGML_FP16_TO_FP32(x[ib].norm);
+        const float * yb = y + ib * QK_TURBO4;
+        for (int i = 0; i < QK_TURBO4; ++i) {
+            sum += (norm * ggml_turbo3_centroid_f32(ggml_turbo4_get_idx(x[ib], i))) * yb[i];
+        }
+    }
+    return sum;
+}
+
 static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         const ggml_compute_params * params,
         ggml_tensor * dst,
@@ -8206,7 +8263,14 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
     ggml_vec_dot_t    const kq_vec_dot     = ggml_get_type_traits_cpu(k->type)->vec_dot;
     ggml_to_float_t   const v_to_float     = ggml_get_type_traits(v->type)->to_float;
 
-    GGML_ASSERT((                            q_to_vec_dot) && "fattn: unsupported K-type");
+    const bool k_is_turbo3 = k->type == GGML_TYPE_TURBO3_0;
+    const bool k_is_turbo4 = k->type == GGML_TYPE_TURBO4_0;
+    const bool k_uses_turbo_fallback = k_is_turbo3 || k_is_turbo4;
+
+    if (!k_uses_turbo_fallback) {
+        GGML_ASSERT((                            q_to_vec_dot) && "fattn: unsupported K-type");
+        GGML_ASSERT((                            kq_vec_dot  ) && "fattn: unsupported K-type vec_dot");
+    }
     GGML_ASSERT((v->type == GGML_TYPE_F32 || v_to_float  ) && "fattn: unsupported V-type");
 
     int ith = params->ith;
@@ -8245,7 +8309,9 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
         const int iv2 = iq2 / rv2;
 
         const float * pq = (const float *) ((char *) q->data + (iq1*nbq1 + iq2*nbq2 + iq3*nbq3));
-        q_to_vec_dot(pq, Q_q, DK);
+        if (!k_uses_turbo_fallback) {
+            q_to_vec_dot(pq, Q_q, DK);
+        }
 
         // online softmax / attention
         // loop over n_kv and n_head_kv
@@ -8260,7 +8326,13 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
             float s; // KQ value
 
             const char * k_data = (const char *) k->data + ( ic*nbk1 + ik2*nbk2 + ik3*nbk3);
-            kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            if (k_is_turbo3) {
+                s = ggml_vec_dot_turbo3_f32((const block_turbo3_0 *) k_data, pq, DK);
+            } else if (k_is_turbo4) {
+                s = ggml_vec_dot_turbo4_f32((const block_turbo4_0 *) k_data, pq, DK);
+            } else {
+                kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+            }
 
             s = s*scale; // scale KQ value
 

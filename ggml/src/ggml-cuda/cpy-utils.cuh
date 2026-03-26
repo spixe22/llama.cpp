@@ -186,6 +186,75 @@ static __device__ void quantize_f32_iq4_nl_block(const float * __restrict__ x, b
     y->d = sumq2 > 0 ? sumqx/sumq2 : d;
 }
 
+static __device__ __forceinline__ uint8_t nearest_centroid_3bit_cuda(float val) {
+    if (val < -0.154259f) return 0;
+    if (val < -0.091775f) return 1;
+    if (val < -0.043589f) return 2;
+    if (val <  0.000000f) return 3;
+    if (val <  0.043589f) return 4;
+    if (val <  0.091775f) return 5;
+    if (val <  0.154259f) return 6;
+    return 7;
+}
+
+static __device__ void quantize_f32_turbo3_0_block(const float * __restrict__ x, block_turbo3_0 * __restrict__ y) {
+    float norm_sq = 0.0f;
+    for (int i = 0; i < QK_TURBO3; ++i) {
+        norm_sq += x[i] * x[i];
+    }
+
+    const float norm = sqrtf(norm_sq);
+    const float invn = norm > 1e-12f ? 1.0f / norm : 0.0f;
+    y->norm = norm;
+
+    memset(y->qs, 0, sizeof(y->qs));
+    memset(y->signs, 0, sizeof(y->signs));
+
+    for (int i = 0; i < QK_TURBO3; ++i) {
+        const float v = x[i] * invn;
+        const uint8_t idx = nearest_centroid_3bit_cuda(v);
+        const uint8_t lo2 = idx & 0x3;
+        const uint8_t hi1 = (idx >> 2) & 0x1;
+
+        y->qs[i / 4] |= lo2 << ((i % 4) * 2);
+        y->signs[i / 8] |= hi1 << (i % 8);
+    }
+}
+
+static __device__ void quantize_f32_turbo4_0_block(const float * __restrict__ x, block_turbo4_0 * __restrict__ y) {
+    float norm_sq = 0.0f;
+    for (int i = 0; i < QK_TURBO4; ++i) {
+        norm_sq += x[i] * x[i];
+    }
+
+    const float norm = sqrtf(norm_sq);
+    const float invn = norm > 1e-12f ? 1.0f / norm : 0.0f;
+
+    y->norm = norm;
+    y->rnorm = 0.0f;
+    memset(y->qs, 0, sizeof(y->qs));
+    memset(y->signs, 0, sizeof(y->signs));
+
+    for (int i = 0; i < QK_TURBO4; ++i) {
+        const float v = x[i] * invn;
+        const uint8_t idx = nearest_centroid_3bit_cuda(v) & 0x7;
+
+        const int bit_offset = i * 3;
+        const int byte_idx = bit_offset / 8;
+        const int bit_pos = bit_offset % 8;
+        const uint16_t val = (uint16_t) idx;
+
+        y->qs[byte_idx] |= (uint8_t) (val << bit_pos);
+        if (bit_pos > 5 && byte_idx + 1 < (int) sizeof(y->qs)) {
+            y->qs[byte_idx + 1] |= (uint8_t) (val >> (8 - bit_pos));
+        }
+
+        if (v >= 0.0f) {
+            y->signs[i / 8] |= (1u << (i % 8));
+        }
+    }
+}
+
 // Wrapper functions for cpy.cu compatibility
 static __device__ void cpy_blck_f32_q4_0(const char * cxi, char * cdsti) {
     quantize_f32_q4_0_block((const float *)cxi, (block_q4_0 *)cdsti);
@@ -209,6 +278,14 @@ static __device__ void cpy_blck_f32_q8_0(const char * cxi, char * cdsti) {
 
 static __device__ void cpy_blck_f32_iq4_nl(const char * cxi, char * cdsti) {
     quantize_f32_iq4_nl_block((const float *)cxi, (block_iq4_nl *)cdsti);
+}
+
+static __device__ void cpy_blck_f32_turbo3_0(const char * cxi, char * cdsti) {
+    quantize_f32_turbo3_0_block((const float *) cxi, (block_turbo3_0 *) cdsti);
+}
+
+static __device__ void cpy_blck_f32_turbo4_0(const char * cxi, char * cdsti) {
+    quantize_f32_turbo4_0_block((const float *) cxi, (block_turbo4_0 *) cdsti);
 }
 
 template<typename src_t, typename dst_t>

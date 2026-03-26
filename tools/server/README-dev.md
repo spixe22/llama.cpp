@@ -100,6 +100,15 @@ Each incoming HTTP request is handled by its own thread managed by the HTTP libr
 - All JSON formatting and chat template logic must stay in the HTTP layer.
 - Avoid passing raw JSON between the HTTP layer and `server_slot`. Instead, parse everything into native C++ types as early as possible.
 
+### TurboQuant KV Runtime Notes (CUDA)
+
+- KV cache with `turbo3` / `turbo4` for V requires flash attention enabled (`-fa on`).
+- On current CUDA path, `-nkvo` (no KV offload) with TurboQuant KV can fail during scheduler setup (`SET_ROWS` backend capability mismatch on KV views).
+- For stable bring-up on RTX 50xx, start from:
+    - `-fa on`
+    - keep KV offload enabled (do not use `-nkvo`)
+    - conservative context and batch sizes first, then scale up.
+
 ### Example trace of a request
 
 Here is an example trace of an API request for text completion:
