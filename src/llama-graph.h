@@ -1078,6 +1078,9 @@ public:
 
     std::vector<ggml_tensor *> t_layer_inp;
 
+    // D-LSA query tail captures: (layer_id, q_tail [dim_per_head, n_head])
+    std::vector<std::pair<int32_t, ggml_tensor *>> t_lsa_q_tails;
+
     std::vector<ggml_tensor *> t_sampled;
     std::vector<ggml_tensor *> t_sampled_probs;
     std::vector<ggml_tensor *> t_sampled_logits;

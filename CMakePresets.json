@@ -66,6 +66,26 @@
     { "name": "x64-linux-gcc-release", "inherits": [ "base", "x64-linux-gcc", "release" ] },
     { "name": "x64-linux-gcc-reldbg", "inherits": [ "base", "x64-linux-gcc", "reldbg" ] },
     { "name": "x64-linux-gcc+static-release", "inherits": [ "base", "x64-linux-gcc", "release", "static" ] },
+    {
+        "name": "x64-linux-rtx5080-zen5-release",
+        "displayName": "Linux x64 RTX 5080 (sm_120a) + Ryzen 9800X3D (Zen 5 AVX-512) Release",
+        "inherits": [ "base", "x64-linux-gcc", "release" ],
+        "cacheVariables": {
+            "GGML_CUDA": "ON",
+            "CMAKE_CUDA_ARCHITECTURES": "120a",
+            "GGML_CUDA_FA_ALL_QUANTS": "ON",
+            "GGML_CUDA_GRAPHS": "ON",
+            "GGML_AVX512": "ON",
+            "GGML_AVX512_VBMI": "ON",
+            "GGML_AVX512_VNNI": "ON",
+            "GGML_AVX512_BF16": "ON",
+            "GGML_FMA": "ON",
+            "GGML_OPENMP": "ON",
+            "CMAKE_CXX_FLAGS": "-march=znver5 -mtune=znver5 -O3",
+            "CMAKE_C_FLAGS": "-march=znver5 -mtune=znver5 -O3",
+            "LLAMA_BUILD_TESTS": "ON"
+        }
+    },
 
     { "name": "arm64-windows-llvm-debug", "inherits": [ "base", "arm64-windows-llvm", "debug" ] },
     { "name": "arm64-windows-llvm-release", "inherits": [ "base", "arm64-windows-llvm", "reldbg" ] },

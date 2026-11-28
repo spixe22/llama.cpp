@@ -357,6 +357,16 @@ set_tests_properties(test-thread-safety PROPERTIES FIXTURES_REQUIRED test-downlo
 
 llama_build_and_test(test-arg-parser.cpp  LABEL behavior)
 llama_build_and_test(test-quantize-target.cpp  LABEL quantize  LINK llama)
+
+add_executable(test-lsa test-lsa.cpp)
+target_include_directories(test-lsa PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(test-lsa PRIVATE cxx_std_17)
+target_link_libraries(test-lsa PRIVATE llama ggml)
+if (LLAMA_TESTS_INSTALL)
+    install(TARGETS test-lsa RUNTIME)
+endif()
+add_test(NAME test-lsa WORKING_DIRECTORY . COMMAND $<TARGET_FILE:test-lsa>)
+set_property(TEST test-lsa PROPERTY LABELS main)
 llama_build_and_test(test-model-resolution.cpp  LABEL behavior)
 # the test serves its repos from an httplib server, and the library links it privately
 target_link_libraries(test-model-resolution PRIVATE cpp-httplib)

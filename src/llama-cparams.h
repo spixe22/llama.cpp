@@ -8,6 +8,8 @@
 
 #define LLAMA_MAX_SEQ 256
 
+struct llama_lsa_bucket_cache;
+
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
     uint32_t n_ctx_seq;       // context for a single sequence
@@ -81,4 +83,8 @@ struct llama_cparams {
 
     // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
     llama_context * ctx_state_src;
+
+    std::string lsa_projections;
+    int32_t     lsa_top_k = 0;
+    llama_lsa_bucket_cache * lsa_cache = nullptr;
 };

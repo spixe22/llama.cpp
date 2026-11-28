@@ -1889,7 +1889,7 @@ bool ggml_metal_device_supports_op(ggml_metal_device_t dev, const struct ggml_te
                     !ggml_is_contiguous(kv_rows) ||
                     kv_rows->ne[2] != 1 || kv_rows->ne[3] != 1 ||
                     kv_rows->ne[1] != op->src[0]->ne[3] ||
-                    !op->src[3] || op->src[1]->ne[3] != 1 || op->src[2]->ne[3] != 1) {
+                    (!op->src[3] && op->src[0]->ne[1] > 2) || op->src[1]->ne[3] != 1 || op->src[2]->ne[3] != 1) {
                     return false;
                 }
 

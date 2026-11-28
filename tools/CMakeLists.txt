@@ -20,6 +20,8 @@ else()
     add_subdirectory(llama-bench)
     add_subdirectory(completion)
     add_subdirectory(perplexity)
+    add_subdirectory(lsa-eval)
+    add_subdirectory(recurrence-audit)
     add_subdirectory(quantize)
     if (LLAMA_BUILD_SERVER)
         # the chat app lives in ui/apps/chat, outside tools/

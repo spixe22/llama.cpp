@@ -200,8 +200,12 @@ kernel void kernel_flash_attn_ext_vec(
         // the sparse path requires Q == 1 (enforced by the host)
         device const int * pidx = nullptr;
         if (FC_flash_attn_ext_vec_has_sparse) {
-            pidx = (device const int *) idx +
-                ((int64_t)(iq3%args.ne33)*args.ne32 + (iq2%args.ne32))*args.ne31*args.n_kv_max_padded + (iq1%args.ne31)*args.n_kv_max_padded;
+            if (FC_flash_attn_ext_vec_has_mask) {
+                pidx = (device const int *) idx +
+                    ((int64_t)(iq3%args.ne33)*args.ne32 + (iq2%args.ne32))*args.ne31*args.n_kv_max_padded + (iq1%args.ne31)*args.n_kv_max_padded;
+            } else {
+                pidx = (device const int *) idx;
+            }
         }
 
         // K/V row list of the current slice (ggml_flash_attn_ext_rows)
@@ -310,8 +314,17 @@ kernel void kernel_flash_attn_ext_vec(
                 }
             } else {
                 FOR_UNROLL (short qq = 0; qq < Q; ++qq) {
-                    if ((iq1*Q + qq) >= args.ne01) {
-                        sm[qq*C + tiisg] = -MAXHALF;
+                    if (FC_flash_attn_ext_vec_has_sparse) {
+                        const int i11 = spidx[tiisg];
+                        if ((iq1*Q + qq) < args.ne01 && i11 >= 0) {
+                            sm[qq*C + tiisg] = 0.0f;
+                        } else {
+                            sm[qq*C + tiisg] = -MAXHALF;
+                        }
+                    } else {
+                        if ((iq1*Q + qq) >= args.ne01) {
+                            sm[qq*C + tiisg] = -MAXHALF;
+                        }
                     }
                 }
             }

@@ -1856,6 +1856,20 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
                            }
                        }).set_env("LLAMA_ARG_FLASH_ATTN"));
     add_opt(common_arg(
+        {"--lsa-projections"}, "PATH",
+        "path to D-LSA sidecar GGUF containing latent projection weights (default: none)",
+        [](common_params & params, const std::string & value) {
+            params.lsa_projections = value;
+        }
+    ));
+    add_opt(common_arg(
+        {"--lsa-top-k"}, "N",
+        "override D-LSA top-k gathered tokens (default: 0 = read from GGUF metadata)",
+        [](common_params & params, int value) {
+            params.lsa_top_k = value;
+        }
+    ));
+    add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
         [](common_params & params, const std::string & value) {

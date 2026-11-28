@@ -5671,6 +5671,13 @@ void ggml_flash_attn_ext_set_sinks(
     a->src[4] = sinks;
 }
 
+void ggml_flash_attn_ext_set_sparse_idx(
+        struct ggml_tensor * a,
+        struct ggml_tensor * idx) {
+    GGML_ASSERT(a != NULL && a->op == GGML_OP_FLASH_ATTN_EXT);
+    a->src[5] = idx;
+}
+
 // deprecated
 void ggml_flash_attn_ext_add_sinks(
         struct ggml_tensor * a,

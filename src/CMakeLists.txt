@@ -20,6 +20,8 @@ set(LLAMA_CORE_SOURCES
     llama-graph.cpp
     llama-hparams.cpp
     llama-impl.cpp
+    llama-lsa.cpp
+    llama-lsa.h
     llama-io.cpp
     llama-kv-cache.cpp
     llama-kv-cache-iswa.cpp
@@ -66,12 +68,15 @@ set_source_files_properties(${LLAMA_CORE_SOURCES} ../include/llama.h unicode.h
 
 configure_file(llama-version.h.in ${CMAKE_CURRENT_BINARY_DIR}/llama-version.h @ONLY)
 
-target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR})
+target_include_directories(llama PRIVATE . ${CMAKE_CURRENT_BINARY_DIR} ../vendor)
 target_include_directories(llama PUBLIC ../include)
 target_compile_features   (llama PRIVATE cxx_std_17) # don't bump
 
 find_package(Threads REQUIRED)
 target_link_libraries(llama PUBLIC ggml PRIVATE Threads::Threads)
+if (APPLE)
+    target_link_libraries(llama PRIVATE "-framework Accelerate")
+endif()
 
 if (BUILD_SHARED_LIBS)
     set_target_properties(llama PROPERTIES POSITION_INDEPENDENT_CODE ON)

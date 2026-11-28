@@ -2334,6 +2334,10 @@ extern "C" {
             struct ggml_tensor * a,
             struct ggml_tensor * sinks);
 
+    GGML_API void ggml_flash_attn_ext_set_sparse_idx(
+            struct ggml_tensor * a,
+            struct ggml_tensor * idx);
+
     GGML_DEPRECATED(GGML_API void ggml_flash_attn_ext_add_sinks(
             struct ggml_tensor * a,
             struct ggml_tensor * sinks),

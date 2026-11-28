@@ -114,7 +114,8 @@ static void llama_verify_hadamard_graph(
 
 static llm_graph_type ctx_type_to_graph_type(llama_context_type ctx_type) {
     switch (ctx_type) {
-        case LLAMA_CONTEXT_TYPE_DEFAULT: return LLM_GRAPH_TYPE_DEFAULT;
+        case LLAMA_CONTEXT_TYPE_DEFAULT:
+        case LLAMA_CONTEXT_TYPE_DRAFT  : return LLM_GRAPH_TYPE_DEFAULT;
         case LLAMA_CONTEXT_TYPE_MTP    : return LLM_GRAPH_TYPE_DECODER_MTP;
     }
     throw std::runtime_error("Unsupported ctx type");
@@ -334,6 +335,29 @@ llama_context::llama_context(
         cparams.causal_attn = hparams.causal_attn;
     } else {
         cparams.causal_attn = params.attention_type == LLAMA_ATTENTION_TYPE_CAUSAL;
+    }
+
+    const char * lsa_path = (params.lsa_projections && strlen(params.lsa_projections) > 0)
+        ? params.lsa_projections
+        : getenv("LLAMA_LSA_PROJECTIONS");
+
+    if (lsa_path && strlen(lsa_path) > 0) {
+        int32_t top_k = params.lsa_top_k;
+        const char * env_top_k = getenv("LLAMA_LSA_TOP_K");
+        if (top_k == 0 && env_top_k && *env_top_k) {
+            top_k = atoi(env_top_k);
+        }
+        cparams.lsa_projections = lsa_path;
+        cparams.lsa_top_k       = top_k;
+        lsa_cache = std::make_unique<llama_lsa_bucket_cache>();
+        if (lsa_cache->load_from_gguf(lsa_path, top_k)) {
+            cparams.lsa_cache = lsa_cache.get();
+            LLAMA_LOG_INFO("%s: D-LSA successfully activated with sidecar '%s'\n", __func__, lsa_path);
+        } else {
+            LLAMA_LOG_WARN("%s: Failed to initialize D-LSA from '%s', falling back to dense attention\n", __func__, lsa_path);
+            lsa_cache.reset();
+            cparams.lsa_cache = nullptr;
+        }
     }
 
     cparams.flash_attn = params.flash_attn_type != LLAMA_FLASH_ATTN_TYPE_DISABLED;
@@ -2727,6 +2751,7 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
         ggml_backend_event_wait(h_nextn_backend, ev_h_nextn_read.get());
     }
 
+    bool has_next_ubatch = false;
     do {
         const auto & ubatch = mctx->get_ubatch();
 
@@ -2916,7 +2941,28 @@ int llama_context::decode(const llama_batch_ext & batch_inp) {
 
         n_outputs_prev += n_outputs;
         n_tokens_prev  += ubatch.n_tokens;
-    } while (mctx->next());
+
+        has_next_ubatch = mctx->next();
+
+        // Extract compact D-LSA query tails (last token of prefill or every decode step)
+        // to feed query-aware centroid scoring on the next autoregressive step.
+        if (lsa_cache && lsa_cache->enabled && !res->t_lsa_q_tails.empty() && (ubatch.n_tokens == 1 || !has_next_ubatch)) {
+            for (const auto & kv : res->t_lsa_q_tails) {
+                const int32_t il = kv.first;
+                ggml_tensor * t_q_tail = kv.second;
+                if (!t_q_tail) continue;
+                auto it_c = lsa_cache->caches.find(il);
+                if (it_c == lsa_cache->caches.end()) continue;
+                auto & lc = it_c->second;
+                const size_t n_elems = (size_t) ggml_nelements(t_q_tail);
+                if (lc.q_tail_staging.size() < n_elems) {
+                    lc.q_tail_staging.resize(n_elems);
+                }
+                ggml_backend_tensor_get(t_q_tail, lc.q_tail_staging.data(), 0, n_elems * sizeof(float));
+                lsa_cache->update_query_from_q_tail(il, lc.q_tail_staging.data(), lc.n_head_q, lc.n_head_kv, lc.dim_per_head);
+            }
+        }
+    } while (has_next_ubatch);
 
     if (layer_inp_dev && ev_layer_inp_written) {
         ggml_backend_event_record(ev_layer_inp_written.get(), layer_inp_backend);
@@ -4926,6 +4972,8 @@ llama_context_params llama_context_default_params() {
         /*.sampler                     =*/ nullptr,
         /*.n_sampler                   =*/ 0,
         /*.ctx_other                   =*/ nullptr,
+        /*.lsa_projections             =*/ nullptr,
+        /*.lsa_top_k                   =*/ 0,
     };
 
     return result;

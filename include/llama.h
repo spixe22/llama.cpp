@@ -227,6 +227,7 @@ extern "C" {
     enum llama_context_type {
         LLAMA_CONTEXT_TYPE_DEFAULT = 0,
         LLAMA_CONTEXT_TYPE_MTP     = 1,
+        LLAMA_CONTEXT_TYPE_DRAFT   = 2,
     };
 
     // the head on the block of a DFlash draft model
@@ -441,6 +442,10 @@ extern "C" {
         // a source/target/parent context
         // can be utilized in various ways, for example by sharing results or llama_memory between 2 contexts
         struct llama_context * ctx_other;
+
+        // D-LSA (Dynamic Low-Rank Sparse Attention) sidecar path and top-k budget
+        const char * lsa_projections;
+        int32_t      lsa_top_k;
     };
 
     struct llama_model_tensor_override {

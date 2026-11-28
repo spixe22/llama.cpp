@@ -3406,20 +3406,31 @@ static int ggml_metal_op_flash_attn_ext_n_kv_max_sparse(const ggml_tensor * op) 
     }
 
     int32_t n_kv_max = 0;
-    memcpy(&n_kv_max, ((const int32_t *) op->op_params) + 4, sizeof(n_kv_max));
+    if (op->src[5] != nullptr && op->src[3] == nullptr && op->src[5]->type == GGML_TYPE_I32 && op->src[6] == nullptr) {
+        n_kv_max = (int32_t) op->src[5]->ne[0];
+        if (n_kv_max <= 0 || n_kv_max > 131072) {
+            return 0;
+        }
+    } else {
+        if (op->src[5] != nullptr) {
+            return 0;
+        }
 
-    if (n_kv_max <= 0) {
-        return 0;
-    }
+        memcpy(&n_kv_max, ((const int32_t *) op->op_params) + 4, sizeof(n_kv_max));
 
-    // the sparse indices are gathered from the mask
-    if (!op->src[3]) {
-        return 0;
-    }
+        if (n_kv_max <= 0) {
+            return 0;
+        }
 
-    // bound the size of the index lists
-    if (n_kv_max > 4096) {
-        return 0;
+        // the sparse indices are gathered from the mask
+        if (!op->src[3]) {
+            return 0;
+        }
+
+        // bound the size of the index lists
+        if (n_kv_max > 4096) {
+            return 0;
+        }
     }
 
     // vec kernel instantiations exist for these (type, dk, dv) combinations only
@@ -3697,13 +3708,17 @@ size_t ggml_metal_op_flash_attn_ext_extra_kv_f16(const ggml_tensor * op) {
 size_t ggml_metal_op_flash_attn_ext_extra_idx(const ggml_tensor * op) {
     assert(op->op == GGML_OP_FLASH_ATTN_EXT);
 
-    GGML_TENSOR_LOCALS( int32_t, ne3, op->src[3], ne);
-
     const int n_kv_max = ggml_metal_op_flash_attn_ext_n_kv_max_sparse(op);
 
     if (n_kv_max <= 0) {
         return 0;
     }
+
+    if (op->src[5]) {
+        return 0;
+    }
+
+    GGML_TENSOR_LOCALS( int32_t, ne3, op->src[3], ne);
 
     const int n_kv_max_padded = GGML_PAD(n_kv_max, OP_FLASH_ATTN_EXT_VEC_NCPSG);
 
@@ -3835,6 +3850,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
     bid_kv_f16.offs += ggml_metal_op_flash_attn_ext_extra_tmp(op);
 
     // sparse path: gather the finite mask entries into index lists and run the vec kernels over them
+    const bool has_direct_idx = op->src[5] != nullptr && op->src[3] == nullptr && op->src[5]->type == GGML_TYPE_I32 && op->src[6] == nullptr;
     const int n_kv_max_sparse = ggml_metal_op_flash_attn_ext_n_kv_max_sparse(op);
     const bool use_sparse = n_kv_max_sparse > 0;
     const int n_kv_max_padded = use_sparse ? GGML_PAD(n_kv_max_sparse, OP_FLASH_ATTN_EXT_VEC_NCPSG) : 0;
@@ -3849,8 +3865,10 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
     const bool dequant_kv = ggml_metal_op_flash_attn_ext_dequant_kv(op);
     const ggml_type kv_type = dequant_kv ? GGML_TYPE_F16 : op->src[1]->type;
 
-    ggml_metal_buffer_id bid_idx = bid_kv_f16;
-    bid_idx.offs += ggml_metal_op_flash_attn_ext_extra_kv_f16(op);
+    ggml_metal_buffer_id bid_idx = has_direct_idx ? ggml_metal_get_buffer_id(op->src[5]) : bid_kv_f16;
+    if (!has_direct_idx) {
+        bid_idx.offs += ggml_metal_op_flash_attn_ext_extra_kv_f16(op);
+    }
 
     // contiguous K/V buffers holding the rows referenced by the kv_rows lists
     ggml_metal_buffer_id bid_rows = bid_idx;
@@ -4303,7 +4321,7 @@ int ggml_metal_op_flash_attn_ext(ggml_metal_op_t ctx, int idx) {
 
         const bool has_kvpad = !use_sparse && ne11_attn % ncpsg != 0;
 
-        if (use_sparse) {
+        if (use_sparse && !has_direct_idx) {
             assert(ggml_metal_op_flash_attn_ext_extra_idx(op) != 0);
 
             GGML_ASSERT(ne30 == ne11);

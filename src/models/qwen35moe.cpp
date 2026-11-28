@@ -372,9 +372,110 @@ ggml_tensor * llama_model_qwen35moe::graph::build_layer_attn(
     // Attention computation
     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
 
-    cur = build_attn(inp,
-                nullptr, nullptr,
-                Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+    const bool is_global_layer = ((il + 1) % 4 == 0);
+    const bool has_lsa = is_global_layer &&
+                         cparams.lsa_cache &&
+                         cparams.lsa_cache->enabled &&
+                         cparams.lsa_cache->weights.find(il) != cparams.lsa_cache->weights.end();
+
+    const int32_t cur_pos = (ubatch.pos && ubatch.n_tokens > 0) ? ubatch.pos[0] : 0;
+
+    const int32_t lsa_min_pos = has_lsa
+        ? (getenv("LLAMA_LSA_FORCE_SPARSE")
+            ? (int32_t) cparams.lsa_cache->hparams.n_window
+            : (int32_t) (cparams.lsa_cache->hparams.n_sink + cparams.lsa_cache->hparams.top_k + cparams.lsa_cache->hparams.n_window))
+        : 0;
+    const bool use_lsa = has_lsa &&
+                         ubatch.pos != nullptr &&
+                         n_tokens == 1 &&
+                         cur_pos >= lsa_min_pos;
+
+    if (has_lsa) {
+        ggml_tensor * q_tail = cparams.lsa_cache->build_q_tail_capture(
+            ctx0, gf, il, Qcur, (uint32_t) n_head, (uint32_t) n_head_kv, (uint32_t) n_embd_head);
+        if (q_tail) {
+            res->t_lsa_q_tails.emplace_back(il, q_tail);
+        }
+    }
+
+    if (use_lsa) {
+        const auto * mctx_cur = inp->mctx;
+        ggml_tensor * k_rot = inp->self_k_rot[il];
+        ggml_tensor * v_rot = inp->self_v_rot[il];
+        const uint32_t k_rot_dim = k_rot ? (uint32_t) k_rot->ne[0] : 0;
+
+        if (k_rot) {
+            Qcur = llama_mul_mat_hadamard(ctx0, Qcur, k_rot);
+            Kcur = llama_mul_mat_hadamard(ctx0, Kcur, k_rot);
+        }
+        if (v_rot) {
+            Vcur = llama_mul_mat_hadamard(ctx0, Vcur, v_rot);
+        }
+
+        ggml_build_forward_expand(gf, Qcur);
+        ggml_build_forward_expand(gf, Vcur);
+        ggml_build_forward_expand(gf, Kcur);
+        const auto & k_idxs = inp->get_k_idxs();
+        const auto & v_idxs = inp->get_v_idxs();
+
+        ggml_build_forward_expand(gf, mctx_cur->cpy_k(ctx0, Kcur, k_idxs, il));
+        ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, Vcur, v_idxs, il));
+
+        ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+        ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+
+        const uint32_t max_sparse = cparams.lsa_cache->hparams.n_sink +
+                                    cparams.lsa_cache->hparams.top_k +
+                                    cparams.lsa_cache->hparams.n_window;
+        const uint32_t n_sparse = std::min((uint32_t) (cur_pos + 1), max_sparse);
+        const uint32_t n_sparse_padded = GGML_PAD(max_sparse, 128);
+
+        ggml_tensor * selected_indices = ggml_new_tensor_1d(ctx0, GGML_TYPE_I32, n_sparse_padded);
+        ggml_set_input(selected_indices);
+        cb(selected_indices, "lsa_selected_indices", il);
+
+        auto lsa_inp = std::make_unique<llm_graph_input_lsa>(
+            cparams.lsa_cache, il, selected_indices, n_sparse, n_sparse_padded,
+            k, (uint32_t) n_head_kv, (uint32_t) n_embd_head, k_rot_dim);
+        res->add_input(std::move(lsa_inp));
+
+        const bool v_trans = v->nb[1] > v->nb[2];
+
+        ggml_tensor * q = ggml_view_4d(ctx0, Qcur, Qcur->ne[0], Qcur->ne[1], Qcur->ne[2]/k->ne[3], k->ne[3],
+                                       Qcur->nb[1], Qcur->nb[2], Qcur->nb[2]*(Qcur->ne[2]/k->ne[3]), 0);
+        q = ggml_permute(ctx0, q, 0, 2, 1, 3);
+        k = ggml_permute(ctx0, k, 0, 2, 1, 3);
+        v = ggml_permute(ctx0, v, 0, 2, 1, 3);
+        if (v_trans) {
+            v = ggml_transpose(ctx0, v);
+        }
+
+        cur = ggml_flash_attn_ext(ctx0, q, k, v, nullptr, kq_scale,
+                                  hparams.f_max_alibi_bias,
+                                  hparams.attn_soft_cap ? hparams.f_attn_logit_softcapping : 0.0f);
+        ggml_flash_attn_ext_set_sparse_idx(cur, selected_indices);
+        res->add_fused_node({LLM_FUSED_OP_FLASH_ATTN, cur, il});
+        ggml_prec_set_acc(cur, GGML_PREC_F32);
+        if (v_rot) {
+            cur = llama_mul_mat_hadamard(ctx0, cur, v_rot);
+        }
+        cur = ggml_reshape_2d(ctx0, cur, cur->ne[0]*cur->ne[1], cur->ne[2]*cur->ne[3]);
+        ggml_build_forward_expand(gf, cur);
+    } else {
+        if (has_lsa) {
+            const auto * mctx_cur = inp->mctx;
+            ggml_tensor * k = mctx_cur ? mctx_cur->get_k(ctx0, il) : nullptr;
+            ggml_tensor * k_rot = inp->self_k_rot[il];
+            const uint32_t k_rot_dim = k_rot ? (uint32_t) k_rot->ne[0] : 0;
+            auto lsa_inp = std::make_unique<llm_graph_input_lsa>(
+                cparams.lsa_cache, il, nullptr, 0, 0,
+                k, (uint32_t) n_head_kv, (uint32_t) n_embd_head, k_rot_dim);
+            res->add_input(std::move(lsa_inp));
+        }
+        cur = build_attn(inp,
+                    nullptr, nullptr,
+                    Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, kq_scale, il);
+    }
     cb(cur, "attn_pregate", il);
 
     // the sigmoid reads the strided gate view in place: gate the attention output per head

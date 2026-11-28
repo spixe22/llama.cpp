@@ -2095,6 +2095,8 @@ struct llama_model_granite : public llama_model_base {
     struct graph : public llm_graph_context {
         graph(const llm_graph_params & params);
 
+        std::map<int, std::pair<int, float>> loop_recipe;
+
     private:
         ggml_tensor * build_attention_layer(
                   ggml_tensor             * cur,

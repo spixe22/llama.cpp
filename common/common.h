@@ -610,6 +610,10 @@ struct common_params {
     bool swa_full          = false; // use full-size SWA cache (https://github.com/ggml-org/llama.cpp/pull/13194#issuecomment-2868343055)
     bool kv_unified        = false; // enable unified KV cache
 
+    // Distilled Latent Sparse Attention (D-LSA)
+    std::string lsa_projections = ""; // path to sidecar GGUF with D-LSA projection weights
+    int32_t     lsa_top_k       = 0;  // override top-k gathered tokens
+
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
     bool verbose_prompt    = false; // print prompt tokens before generation
     bool display_prompt    = true;  // print prompt before generation
