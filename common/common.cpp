@@ -2296,6 +2296,17 @@ struct llama_context_params common_context_params_to_llama(const common_params &
     cparams.lsa_projections   = params.lsa_projections.empty() ? nullptr : params.lsa_projections.c_str();
     cparams.lsa_top_k         = params.lsa_top_k;
 
+    cparams.sgf_enabled         = params.sgf_enabled;
+    cparams.sgf_orbital_enabled = params.sgf_orbital_enabled;
+    cparams.sgf_n_anchor        = params.sgf_n_anchor;
+    cparams.sgf_n_wells         = params.sgf_n_wells;
+    cparams.sgf_n_recalled      = params.sgf_n_recalled;
+    cparams.sgf_n_bridge        = params.sgf_n_bridge;
+    cparams.sgf_n_window        = params.sgf_n_window;
+    cparams.sgf_orbital_ram_mb  = params.sgf_orbital_ram_mb;
+    cparams.sgf_mass_bias       = params.sgf_mass_bias;
+    cparams.sgf_orbital_path    = params.sgf_orbital_path.empty() ? nullptr : params.sgf_orbital_path.c_str();
+
     cparams.type_k = params.cache_type_k;
     cparams.type_v = params.cache_type_v;
 

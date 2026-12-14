@@ -3117,6 +3117,10 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
         return create_memory_attn(params, cparams, layers);
     }
 
+    const uint32_t kv_size_attn = (cparams.sgf_enabled && cparams.sgf_kv_size_phys > 0 && params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT)
+        ? cparams.sgf_kv_size_phys
+        : cparams.n_ctx_seq;
+
     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
         // Use hybrid-iswa for hybrid models with SWA
         return new llama_memory_hybrid_iswa(
@@ -3126,7 +3130,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* attn_type_v       */ params.type_v,
             /* attn_v_trans      */ !cparams.flash_attn,
             /* attn_swa_full     */ params.swa_full,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
+            /* attn_kv_size      */ kv_size_attn,
             /* attn_n_ubatch     */ cparams.n_ubatch,
             /* recurrent_type_r  */ GGML_TYPE_F32,
             /* recurrent_type_s  */ GGML_TYPE_F32,
@@ -3154,7 +3158,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* attn_type_k       */ params.type_k,
             /* attn_type_v       */ params.type_v,
             /* attn_v_trans      */ !cparams.flash_attn,
-            /* attn_kv_size      */ cparams.n_ctx_seq,
+            /* attn_kv_size      */ kv_size_attn,
             /* attn_n_swa        */ hparams.n_swa,
             /* attn_swa_type     */ hparams.swa_type,
             /* recurrent_type_k  */ GGML_TYPE_F32,
@@ -3178,7 +3182,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
         /* attn_type_k       */ params.type_k,
         /* attn_type_v       */ params.type_v,
         /* attn_v_trans      */ !cparams.flash_attn,
-        /* attn_kv_size      */ cparams.n_ctx_seq,
+        /* attn_kv_size      */ kv_size_attn,
         /* attn_n_swa        */ hparams.n_swa,
         /* attn_swa_type     */ hparams.swa_type,
         /* recurrent_type_k  */ GGML_TYPE_F32,
@@ -3198,6 +3202,10 @@ llama_model::memory_layers llama_model::get_memory_layers(const llama_memory_par
 }
 
 llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & params, const llama_cparams & cparams, const memory_layers & layers) const {
+    const uint32_t kv_size_attn = (cparams.sgf_enabled && cparams.sgf_kv_size_phys > 0 && params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT)
+        ? cparams.sgf_kv_size_phys
+        : cparams.n_ctx_seq;
+
     llama_kv_cache::layer_filter_cb filter = layers.attn;
 
     // don't filter when n_layer_nextn is repurposed for a router layer the trunk attends
@@ -3222,7 +3230,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
                 cparams.offload_kqv,
                 params.swa_full,
                 cparams.kv_unified,
-                cparams.n_ctx_seq,
+                kv_size_attn,
                 cparams.n_seq_max,
                 cparams.n_ubatch,
                 layers.share ? llama_get_memory(cparams.ctx_other) : nullptr,
@@ -3242,7 +3250,7 @@ llama_memory_i * llama_model::create_memory_attn(const llama_memory_params & par
             !cparams.flash_attn,
             cparams.offload_kqv,
             cparams.kv_unified,
-            cparams.n_ctx_seq,
+            kv_size_attn,
             cparams.n_seq_max,
             hparams.n_swa,
             hparams.swa_type,

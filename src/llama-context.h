@@ -9,6 +9,7 @@
 #include "llama-memory.h"
 #include "llama-moe-cache.h"
 #include "llama-lsa.h"
+#include "llama-sgf.h"
 
 #include "ggml-cpp.h"
 #include "ggml-opt.h"
@@ -167,6 +168,14 @@ struct llama_context {
 
     int encode(const llama_batch_ext & batch_inp);
     int decode(const llama_batch_ext & batch_inp);
+    int decode_internal(const llama_batch_ext & batch_inp);
+
+    void set_managed_outputs(
+            size_t n_batch_tokens,
+            const std::vector<std::pair<int32_t, std::vector<float>>> & saved_outputs);
+
+    void invalidate_graph_reuse() { gf_res_prev_active = nullptr; }
+    llama_sgf_engine * get_sgf_engine() const { return sgf_engine.get(); }
 
     // compat version
     int encode(const llama_batch & batch_inp);
@@ -372,6 +381,7 @@ private:
     llama_memory_params params_mem = {}; // kept to recreate the memory if auto flash attention resolves to disabled
     llama_moe_cache_ptr moe_cache;
     std::unique_ptr<llama_lsa_bucket_cache> lsa_cache;
+    std::unique_ptr<llama_sgf_engine>       sgf_engine;
 
     // decode output (2-dimensional array: [n_outputs][n_vocab])
     buffer_view<float> logits = {nullptr, 0};

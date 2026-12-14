@@ -1,0 +1,8 @@
+set(TARGET llama-sgf-eval)
+add_executable(${TARGET} sgf-eval.cpp)
+if(LLAMA_TOOLS_INSTALL)
+    install(TARGETS ${TARGET} RUNTIME)
+endif()
+target_include_directories(${TARGET} PRIVATE ../../src)
+target_link_libraries(${TARGET} PRIVATE llama-common llama ${CMAKE_THREAD_LIBS_INIT})
+target_compile_features(${TARGET} PRIVATE cxx_std_17)

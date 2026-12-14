@@ -614,6 +614,18 @@ struct common_params {
     std::string lsa_projections = ""; // path to sidecar GGUF with D-LSA projection weights
     int32_t     lsa_top_k       = 0;  // override top-k gathered tokens
 
+    // Semantic Gravity Fields (SGF) — Tier 1 Field + Tier 2 Orbital Memory
+    bool        sgf_enabled         = false;
+    bool        sgf_orbital_enabled = true;
+    uint32_t    sgf_n_anchor        = 128;
+    uint32_t    sgf_n_wells         = 384;
+    uint32_t    sgf_n_recalled      = 128;
+    uint32_t    sgf_n_bridge        = 64;
+    uint32_t    sgf_n_window        = 512;
+    uint32_t    sgf_orbital_ram_mb  = 64;
+    float       sgf_mass_bias       = 1.0f;
+    std::string sgf_orbital_path    = "";
+
     bool input_prefix_bos  = false; // prefix BOS to user inputs, preceding input_prefix
     bool verbose_prompt    = false; // print prompt tokens before generation
     bool display_prompt    = true;  // print prompt before generation

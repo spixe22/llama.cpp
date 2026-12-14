@@ -520,7 +520,7 @@ void llama_kv_cache::init_rotation(const char * name_tag) {
 void llama_kv_cache::clear(bool data) {
     for (uint32_t s = 0; s < n_stream; ++s) {
         v_cells[s].reset();
-        v_heads[s] = 0;
+        v_heads[s] = cell_alloc_min;
     }
 
     if (data) {
@@ -593,7 +593,7 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
         const uint32_t new_head = cells.seq_rm(seq_id, p0, p1);
 
         // If we freed up a slot, set head to it so searching can start there.
-        if (new_head != cells.size() && new_head < head) {
+        if (new_head != cells.size() && new_head >= cell_alloc_min && new_head < head) {
             head = new_head;
         }
     } else {
@@ -611,13 +611,13 @@ bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
 
                 cells.rm(i);
 
-                if (new_head == cells.size()) {
+                if (new_head == cells.size() && i >= cell_alloc_min) {
                     new_head = i;
                 }
             }
 
             // If we freed up a slot, set head to it so searching can start there.
-            if (new_head != cells.size() && new_head < head) {
+            if (new_head != cells.size() && new_head >= cell_alloc_min && new_head < head) {
                 head = new_head;
             }
         }
@@ -740,7 +740,7 @@ void llama_kv_cache::seq_keep(llama_seq_id seq_id) {
     }
 
     // If we freed up a slot, set head to it so searching can start there.
-    if (new_head != cells.size() && new_head < head) {
+    if (new_head != cells.size() && new_head >= cell_alloc_min && new_head < head) {
         head = new_head;
     }
 }
@@ -792,7 +792,7 @@ void llama_kv_cache::seq_add(llama_seq_id seq_id, llama_pos p0, llama_pos p1, ll
 
     // If we freed up a slot, set head to it so searching can start there.
     // Otherwise we just start the next search from the beginning.
-    head = new_head != cells.size() ? new_head : 0;
+    head = (new_head != cells.size() && new_head >= cell_alloc_min) ? new_head : cell_alloc_min;
 }
 
 void llama_kv_cache::seq_div(llama_seq_id seq_id, llama_pos p0, llama_pos p1, int d) {
@@ -1170,16 +1170,19 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
 
         const auto & cells = v_cells[seq_to_stream[seq_id]];
 
-        uint32_t head_cur = v_heads[seq_to_stream[seq_id]];
+        uint32_t head_cur = std::max(v_heads[seq_to_stream[seq_id]], cell_alloc_min);
 
         // if we have enough unused cells before the current head ->
-        //   better to start searching from the beginning of the cache, hoping to fill it
-        if (head_cur > cells.get_used() + 2*n_tokens) {
-            head_cur = 0;
+        //   better to start searching from the beginning of the live allocatable band
+        if (head_cur > cells.get_used() + cell_alloc_min + 2*n_tokens) {
+            head_cur = cell_alloc_min;
         }
 
-        if (n_tokens > cells.size()) {
-            LLAMA_LOG_ERROR("%s: n_tokens = %d > size = %u\n", __func__, n_tokens, cells.size());
+        const uint32_t usable_size = cells.size() > cell_alloc_min ? (cells.size() - cell_alloc_min) : 0;
+
+        if (n_tokens > usable_size) {
+            LLAMA_LOG_ERROR("%s: n_tokens = %d > usable_size = %u (size = %u, min = %u)\n",
+                    __func__, n_tokens, usable_size, cells.size(), cell_alloc_min);
             return { };
         }
 
@@ -1192,7 +1195,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
         while (true) {
             if (head_cur + n_test > cells.size()) {
                 n_tested += cells.size() - head_cur;
-                head_cur = 0;
+                head_cur = cell_alloc_min;
                 continue;
             }
 
@@ -1265,7 +1268,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                 res.idxs[s].clear();
             }
 
-            if (n_tested >= cells.size()) {
+            if (n_tested >= usable_size) {
                 //LLAMA_LOG_ERROR("%s: failed to find a slot for %d tokens\n", __func__, n_tokens);
                 return { };
             }
@@ -1434,6 +1437,147 @@ ggml_tensor * llama_kv_cache::get_k_storage(int32_t il) const {
     const int32_t ikv = map_layer_ids.at(il);
 
     return layers[ikv].k;
+}
+
+ggml_tensor * llama_kv_cache::get_v_storage(int32_t il) const {
+    const int32_t ikv = map_layer_ids.at(il);
+
+    return layers[ikv].v;
+}
+
+bool llama_kv_cache::has_kv_layer(int32_t il) const {
+    return map_layer_ids.find(il) != map_layer_ids.end();
+}
+
+void llama_kv_cache::set_cell_alloc_min(uint32_t min_idx) {
+    cell_alloc_min = min_idx;
+    for (uint32_t s = 0; s < n_stream; ++s) {
+        if (v_heads[s] < cell_alloc_min) {
+            v_heads[s] = cell_alloc_min;
+        }
+    }
+}
+
+void llama_kv_cache::set_sgf_cell(uint32_t idx, llama_seq_id seq_id, llama_pos pos, llama_token tok) {
+    if (other) {
+        return;
+    }
+    GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+    auto & cells = v_cells[seq_to_stream[seq_id]];
+    GGML_ASSERT(idx < cells.size());
+    if (!cells.is_empty(idx)) {
+        cells.rm(idx);
+    }
+    cells.pos_set(idx, pos);
+    llama_kv_cell_ext ext;
+    ext.x   = pos;
+    ext.y   = pos;
+    ext.tok = tok;
+    cells.ext_set(idx, ext);
+    cells.seq_add(idx, seq_id);
+}
+
+void llama_kv_cache::clear_sgf_cell(uint32_t idx, uint32_t strm) {
+    if (other || strm >= n_stream) {
+        return;
+    }
+    auto & cells = v_cells[strm];
+    if (idx < cells.size() && !cells.is_empty(idx)) {
+        cells.rm(idx);
+    }
+}
+
+bool llama_kv_cache::shift_sgf_cell(uint32_t idx, llama_pos delta, uint32_t strm) {
+    if (other || strm >= n_stream || delta == 0) {
+        return false;
+    }
+    auto & cells = v_cells[strm];
+    if (idx >= cells.size() || cells.is_empty(idx)) {
+        return false;
+    }
+    llama_kv_cell_ext ext = cells.ext_get(idx);
+    const bool removed = cells.pos_add(idx, delta);
+    if (!removed) {
+        if (hparams.n_pos_per_embd() > 1) {
+            ext.x = cells.pos_get(idx);
+            ext.y = cells.pos_get(idx);
+        }
+        cells.ext_set(idx, ext);
+    }
+    return removed;
+}
+
+void llama_kv_cache::shift_sgf_all(llama_seq_id seq_id, llama_pos p_min_keep, llama_pos delta, llama_pos max_dist_from_newest) {
+    if (other) {
+        return;
+    }
+    GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
+    const uint32_t strm = seq_to_stream[seq_id];
+    auto & cells = v_cells[strm];
+
+    for (uint32_t i = cell_alloc_min; i < cells.size(); ++i) {
+        if (cells.is_empty(i) || !cells.seq_has(i, seq_id)) {
+            continue;
+        }
+        const llama_pos p_cur = cells.pos_get(i);
+        if (p_cur < p_min_keep || p_cur + delta < 0) {
+            cells.rm(i);
+            continue;
+        }
+        shift_sgf_cell(i, delta, strm);
+    }
+
+    if (max_dist_from_newest > 0 && cells.seq_pos_max(seq_id) >= 0) {
+        const llama_pos p_max = cells.seq_pos_max(seq_id);
+        for (uint32_t i = cell_alloc_min; i < cells.size(); ++i) {
+            if (!cells.is_empty(i) && cells.seq_has(i, seq_id)) {
+                if (p_max - cells.pos_get(i) >= max_dist_from_newest) {
+                    cells.rm(i);
+                }
+            }
+        }
+    }
+
+    v_heads[strm] = cell_alloc_min;
+}
+
+bool llama_kv_cache::apply_sgf_shift(llama_context * lctx) {
+    if (other || !get_has_shift()) {
+        return false;
+    }
+
+    bool updated = false;
+    if (model.arch != LLM_ARCH_STEP35 &&
+        hparams.rope_type != LLAMA_ROPE_TYPE_NONE &&
+        std::any_of(layers.begin(), layers.end(), [&](const auto & layer) {
+            return hparams.has_rope(layer.il);
+        })) {
+        lctx->synchronize();
+        auto * sched = lctx->get_sched();
+        ggml_backend_sched_reset(sched);
+
+        auto * res = lctx->get_gf_res_reserve();
+        res->reset();
+
+        auto * gf = build_graph_shift(res, lctx);
+        if (!ggml_backend_sched_alloc_graph(sched, gf)) {
+            LLAMA_LOG_ERROR("%s: failed to allocate compute graph for SGF K-shift\n", __func__);
+        } else {
+            res->set_inputs(nullptr);
+            if (lctx->graph_compute(gf, false) != GGML_STATUS_SUCCESS) {
+                LLAMA_LOG_ERROR("%s: failed to compute SGF K-shift\n", __func__);
+            } else {
+                lctx->synchronize();
+                updated = true;
+            }
+        }
+        lctx->invalidate_graph_reuse();
+    }
+
+    for (uint32_t s = 0; s < n_stream; ++s) {
+        v_cells[s].reset_shift();
+    }
+    return updated;
 }
 
 const llama_kv_cells & llama_kv_cache::get_cells(llama_seq_id seq_id) const {

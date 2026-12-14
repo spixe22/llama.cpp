@@ -1870,6 +1870,78 @@ common_params_context common_params_parser_init(common_params & params, llama_ex
         }
     ));
     add_opt(common_arg(
+        {"--sgf"},
+        {"--no-sgf"},
+        string_format("enable Semantic Gravity Fields fixed-memory long context (default: %s)", params.sgf_enabled ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.sgf_enabled = value;
+        }
+    ).set_env("LLAMA_ARG_SGF"));
+    add_opt(common_arg(
+        {"--sgf-orbital"},
+        {"--no-sgf-orbital"},
+        string_format("enable Tier 2 Orbital Memory & KV Rehydration when SGF is active (default: %s)", params.sgf_orbital_enabled ? "enabled" : "disabled"),
+        [](common_params & params, bool value) {
+            params.sgf_orbital_enabled = value;
+        }
+    ).set_env("LLAMA_ARG_SGF_ORBITAL"));
+    add_opt(common_arg(
+        {"--sgf-anchor"}, "N",
+        string_format("SGF max pinned exact anchor/system tokens (default: %u)", params.sgf_n_anchor),
+        [](common_params & params, int value) {
+            params.sgf_n_anchor = (uint32_t) std::max(4, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-wells"}, "N",
+        string_format("SGF max gist wells per global KV layer (default: %u)", params.sgf_n_wells),
+        [](common_params & params, int value) {
+            params.sgf_n_wells = (uint32_t) std::max(16, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-recalled"}, "N",
+        string_format("SGF max recalled Orbital KV tokens per turn (default: %u)", params.sgf_n_recalled),
+        [](common_params & params, int value) {
+            params.sgf_n_recalled = (uint32_t) std::max(0, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-bridge"}, "N",
+        string_format("SGF bridge absorption batch size (default: %u)", params.sgf_n_bridge),
+        [](common_params & params, int value) {
+            params.sgf_n_bridge = (uint32_t) std::max(8, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-window"}, "N",
+        string_format("SGF exact recent sliding window tokens (default: %u)", params.sgf_n_window),
+        [](common_params & params, int value) {
+            params.sgf_n_window = (uint32_t) std::max(32, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-mass-bias"}, "F",
+        string_format("SGF gravitational mass bias beta in +beta*ln(M) (default: %.2f)", (double) params.sgf_mass_bias),
+        [](common_params & params, const std::string & value) {
+            params.sgf_mass_bias = std::max(0.0f, std::stof(value));
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-orbital-ram"}, "N",
+        string_format("SGF Tier 2 Orbital RAM budget in MiB before disk paging (default: %u)", params.sgf_orbital_ram_mb),
+        [](common_params & params, int value) {
+            params.sgf_orbital_ram_mb = (uint32_t) std::max(1, value);
+        }
+    ));
+    add_opt(common_arg(
+        {"--sgf-orbital-path"}, "PATH",
+        "optional file path for SGF Tier 2 Orbital binary disk paging (default: auto temp file)",
+        [](common_params & params, const std::string & value) {
+            params.sgf_orbital_path = value;
+        }
+    ));
+    add_opt(common_arg(
         {"-p", "--prompt"}, "PROMPT",
         "prompt to start generation with; for system message, use -sys",
         [](common_params & params, const std::string & value) {

@@ -22,6 +22,8 @@ set(LLAMA_CORE_SOURCES
     llama-impl.cpp
     llama-lsa.cpp
     llama-lsa.h
+    llama-sgf.cpp
+    llama-sgf.h
     llama-io.cpp
     llama-kv-cache.cpp
     llama-kv-cache-iswa.cpp

@@ -446,6 +446,18 @@ extern "C" {
         // D-LSA (Dynamic Low-Rank Sparse Attention) sidecar path and top-k budget
         const char * lsa_projections;
         int32_t      lsa_top_k;
+
+        // Semantic Gravity Fields (SGF) — Tier 1 Fixed-Size Field + Tier 2 Orbital Memory
+        uint32_t     sgf_n_anchor;        // max exact anchor/system tokens (0 = default 128)
+        uint32_t     sgf_n_wells;         // max gist wells per KV layer (0 = default 384)
+        uint32_t     sgf_n_recalled;      // max recalled Orbital KV tokens per turn (0 = default 128)
+        uint32_t     sgf_n_bridge;        // bridge absorption batch size (0 = default 64)
+        uint32_t     sgf_n_window;        // exact recent sliding window tokens (0 = default 512)
+        uint32_t     sgf_orbital_ram_mb;  // Tier 2 Orbital RAM budget in MiB before disk paging (0 = default 64)
+        float        sgf_mass_bias;       // gravitational mass bias beta for +beta*ln(M) (< 0 = default 1.0f)
+        const char * sgf_orbital_path;    // optional file path for Tier 2 Orbital disk paging (NULL = auto temp file)
+        bool         sgf_enabled;         // enable Semantic Gravity Fields fixed-memory long context
+        bool         sgf_orbital_enabled; // enable Tier 2 Orbital Memory & KV Rehydration
     };
 
     struct llama_model_tensor_override {
@@ -866,6 +878,37 @@ extern "C" {
 
     // Check if the memory supports shifting
     LLAMA_API bool llama_memory_can_shift(llama_memory_t mem);
+
+    //
+    // Semantic Gravity Fields (SGF)
+    //
+
+    struct llama_sgf_stats {
+        bool     enabled;
+        bool     orbital_enabled;
+        uint32_t kv_cells_phys;
+        uint32_t frame_span;
+        uint32_t n_anchor_active;
+        uint32_t n_window_active;
+        uint32_t n_wells_active_max;
+        uint32_t n_recalled_active;
+        uint64_t total_tokens_seen;
+        uint64_t total_absorptions;
+        uint64_t total_well_merges;
+        uint64_t total_monopoly_rel;
+        uint64_t orbital_records_total;
+        uint64_t orbital_records_ram;
+        uint64_t orbital_records_disk;
+        uint64_t orbital_recalls;
+        uint64_t orbital_rehydrated_toks;
+        double   kv_resident_mib;
+        double   orbital_ram_mib;
+    };
+
+    LLAMA_API bool                   llama_sgf_is_enabled   (const struct llama_context * ctx);
+    LLAMA_API struct llama_sgf_stats llama_sgf_get_stats    (const struct llama_context * ctx);
+    LLAMA_API void                   llama_sgf_on_turn_begin(      struct llama_context * ctx);
+    LLAMA_API void                   llama_sgf_reset        (      struct llama_context * ctx);
 
     //
     // State / sessions

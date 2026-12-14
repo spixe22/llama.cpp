@@ -1567,7 +1567,7 @@ private:
         n_swa = params_base.swa_full ? 0 : llama_model_n_swa(model_tgt);
 
         // the min position of a hybrid memory is the position of its recurrent state, not the start of the SWA window
-        n_swa_reuse = llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt) ? 0 : n_swa;
+        n_swa_reuse = llama_model_is_recurrent(model_tgt) || llama_model_is_hybrid(model_tgt) || llama_sgf_is_enabled(ctx_tgt) ? 0 : n_swa;
 
         // Necessary similarity of prompt for slot selection
         slot_sched.slot_prompt_similarity = params_base.slot_prompt_similarity;
@@ -1595,7 +1595,7 @@ private:
             const int n_ctx_capped = params_base.kv_unified_per_slot > 0 ?
                 std::min(n_ctx_seq, params_base.kv_unified_per_slot) : n_ctx_seq;
 
-            if (n_ctx_capped > n_ctx_train) {
+            if (n_ctx_capped > n_ctx_train && !llama_sgf_is_enabled(ctx_tgt)) {
                 SRV_WRN("the slot context (%d) exceeds the training context of the model (%d) - capping\n",
                         n_ctx_capped, n_ctx_train);
             }
@@ -5487,6 +5487,10 @@ private:
 
         if (params_base.kv_unified_per_slot > 0) {
             res = std::min(res, params_base.kv_unified_per_slot);
+        }
+
+        if (llama_sgf_is_enabled(ctx_tgt)) {
+            return res;
         }
 
         return std::min(res, llama_model_n_ctx_train(model_tgt));

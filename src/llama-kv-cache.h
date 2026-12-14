@@ -181,6 +181,19 @@ public:
 
     std::vector<uint32_t> get_layer_ids() const;
     ggml_tensor * get_k_storage(int32_t il) const;
+    ggml_tensor * get_v_storage(int32_t il) const;
+    bool          has_kv_layer(int32_t il)  const;
+    bool          get_is_v_trans()          const { return v_trans; }
+    uint32_t      get_n_rot_k()             const { return n_rot_k; }
+    uint32_t      get_n_rot_v()             const { return n_rot_v; }
+
+    void     set_cell_alloc_min(uint32_t min_idx);
+    uint32_t get_cell_alloc_min() const { return cell_alloc_min; }
+    void     set_sgf_cell(uint32_t idx, llama_seq_id seq_id, llama_pos pos, llama_token tok = LLAMA_TOKEN_NULL);
+    void     clear_sgf_cell(uint32_t idx, uint32_t strm = 0);
+    bool     shift_sgf_cell(uint32_t idx, llama_pos delta, uint32_t strm = 0);
+    void     shift_sgf_all(llama_seq_id seq_id, llama_pos p_min_keep, llama_pos delta, llama_pos max_dist_from_newest = -1);
+    bool     apply_sgf_shift(llama_context * lctx);
 
     const llama_kv_cells & get_cells(llama_seq_id seq_id) const;
 
@@ -316,6 +329,9 @@ private:
 
     // SWA
     const uint32_t n_swa = 0;
+
+    // SGF reserved band offset: find_slot allocates only in [cell_alloc_min .. kv_size - 1]
+    uint32_t cell_alloc_min = 0;
 
     const bool is_indexer = false;
 

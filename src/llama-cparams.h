@@ -9,6 +9,7 @@
 #define LLAMA_MAX_SEQ 256
 
 struct llama_lsa_bucket_cache;
+struct llama_sgf_engine;
 
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
@@ -87,4 +88,17 @@ struct llama_cparams {
     std::string lsa_projections;
     int32_t     lsa_top_k = 0;
     llama_lsa_bucket_cache * lsa_cache = nullptr;
+
+    bool        sgf_enabled           = false;
+    bool        sgf_orbital_enabled   = true;
+    uint32_t    sgf_n_anchor          = 128;
+    uint32_t    sgf_n_wells           = 384;
+    uint32_t    sgf_n_recalled        = 128;
+    uint32_t    sgf_n_bridge          = 64;
+    uint32_t    sgf_n_window          = 512;
+    uint32_t    sgf_kv_size_phys      = 0;
+    float       sgf_mass_bias         = 1.0f;
+    size_t      sgf_orbital_ram_bytes = 64ull * 1024ull * 1024ull;
+    std::string sgf_orbital_path;
+    llama_sgf_engine * sgf_engine     = nullptr;
 };

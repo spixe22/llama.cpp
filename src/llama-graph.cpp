@@ -3669,6 +3669,16 @@ static void build_attn_scale_kv_inputs(
     }
 }
 
+ggml_tensor * llama_sgf_build_attn_mask_bias(
+               ggml_context * ctx0,
+           llm_graph_result * res,
+           llama_sgf_engine * sgf,
+        const llama_hparams & hparams,
+        const llama_cparams & cparams,
+                ggml_tensor * kq_mask,
+                ggml_tensor * kv_rows,
+                    int32_t   il);
+
 ggml_tensor * llm_graph_context::build_attn(
         llm_graph_input_attn_kv * inp,
         ggml_tensor * wo,
@@ -3758,6 +3768,10 @@ ggml_tensor * llm_graph_context::build_attn(
     }
 
     auto * kq_mask = mask ? mask : inp->self_attn_mask.raw;
+
+    if (cparams.sgf_engine && !cparams.training && kq_mask && ggml_nelements(kq_mask) > 0) {
+        kq_mask = llama_sgf_build_attn_mask_bias(ctx0, res, cparams.sgf_engine, hparams, cparams, kq_mask, kv_rows, il);
+    }
 
     ggml_tensor * cur = build_attn_mha(q, k, v, kq_mask, kv_rows, kq_b, nullptr, sinks, v_mla, 0, kq_scale, il,
             mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));
@@ -4070,6 +4084,10 @@ static ggml_tensor * build_attn_iswa_impl(
     ggml_tensor * q = q_cur;
     ggml_tensor * k = use_kv_cur ? k_cur : mctx_cur->get_k(ctx0, il);
     ggml_tensor * v = use_kv_cur ? v_cur : mctx_cur->get_v(ctx0, il);
+
+    if (!is_swa && cparams.sgf_engine && !use_kv_cur && kq_mask && ggml_nelements(kq_mask) > 0) {
+        kq_mask = llama_sgf_build_attn_mask_bias(ctx0, gctx.res, cparams.sgf_engine, hparams, cparams, kq_mask, kv_rows, il);
+    }
 
     ggml_tensor * cur = gctx.build_attn_mha(q, k, v, kq_mask, kv_rows, bias, bias_idxs, sinks, v_mla, 0, kq_scale, il,
             mctx_cur->get_k_scale(il), mctx_cur->get_v_scale(il));

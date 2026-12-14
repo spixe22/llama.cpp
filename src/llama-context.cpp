@@ -233,7 +233,34 @@ llama_context::llama_context(
     cparams.rope_scaling_type = params.rope_scaling_type;
     cparams.pooling_type      = params.pooling_type;
 
-    cparams.n_ctx            = params.n_ctx           == 0    ? hparams.n_ctx_train           : params.n_ctx;
+    const char * env_sgf = getenv("LLAMA_SGF");
+    const bool sgf_req = (params.sgf_enabled || (env_sgf && atoi(env_sgf) != 0)) &&
+                         !params.embeddings &&
+                         params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT;
+
+    if (sgf_req) {
+        cparams.sgf_enabled           = true;
+        cparams.sgf_orbital_enabled   = params.sgf_orbital_enabled;
+        cparams.sgf_n_anchor          = params.sgf_n_anchor   > 0 ? params.sgf_n_anchor   : 128u;
+        cparams.sgf_n_wells           = params.sgf_n_wells    > 0 ? params.sgf_n_wells    : 384u;
+        cparams.sgf_n_recalled        = params.sgf_n_recalled > 0 ? params.sgf_n_recalled : 128u;
+        cparams.sgf_n_bridge          = params.sgf_n_bridge   > 0 ? params.sgf_n_bridge   : 64u;
+        cparams.sgf_n_window          = params.sgf_n_window   > 0 ? params.sgf_n_window   : 512u;
+        cparams.sgf_mass_bias         = params.sgf_mass_bias >= 0.0f ? params.sgf_mass_bias : 1.0f;
+        cparams.sgf_orbital_ram_bytes = params.sgf_orbital_ram_mb > 0
+            ? (size_t) params.sgf_orbital_ram_mb * 1024ull * 1024ull
+            : 64ull * 1024ull * 1024ull;
+        cparams.sgf_orbital_path      = params.sgf_orbital_path ? params.sgf_orbital_path : "";
+
+        const uint32_t frame_cells =
+            cparams.sgf_n_wells + cparams.sgf_n_recalled +
+            cparams.sgf_n_anchor + cparams.sgf_n_window + cparams.sgf_n_bridge + 128u;
+        cparams.sgf_kv_size_phys = GGML_PAD(frame_cells, 256u);
+    }
+
+    cparams.n_ctx = params.n_ctx == 0
+        ? (cparams.sgf_enabled ? std::max<uint32_t>(hparams.n_ctx_train, 131072u) : hparams.n_ctx_train)
+        : (cparams.sgf_enabled ? std::max<uint32_t>(params.n_ctx, cparams.sgf_kv_size_phys) : params.n_ctx);
     cparams.rope_freq_base   = params.rope_freq_base  == 0.0f ? hparams.rope_freq_base_train  : params.rope_freq_base;
     cparams.rope_freq_scale  = params.rope_freq_scale == 0.0f ? hparams.rope_freq_scale_train : params.rope_freq_scale;
 
@@ -392,6 +419,10 @@ llama_context::llama_context(
     cparams.n_batch = cparams.causal_attn ? std::min(cparams.n_ctx, params.n_batch) : params.n_batch;
 
     cparams.n_ubatch = std::min(cparams.n_batch, params.n_ubatch == 0 ? params.n_batch : params.n_ubatch);
+    if (cparams.sgf_enabled && cparams.sgf_kv_size_phys > (cparams.sgf_n_wells + cparams.sgf_n_recalled + 64u)) {
+        const uint32_t max_live_ubatch = cparams.sgf_kv_size_phys - (cparams.sgf_n_wells + cparams.sgf_n_recalled + 32u);
+        cparams.n_ubatch = std::min(cparams.n_ubatch, max_live_ubatch);
+    }
 
     cparams.n_outputs_max = params.n_outputs_max == 0 || llama_model_has_encoder(&model) ? cparams.n_batch : params.n_outputs_max;
     cparams.n_outputs_max_per_seq = params.n_outputs_max_per_seq == 0 ?
@@ -442,7 +473,9 @@ llama_context::llama_context(
         cparams.fused_kv_rows = false;
 
         const char * LLAMA_KV_ROWS_DISABLE = getenv("LLAMA_KV_ROWS_DISABLE");
-        if (!LLAMA_KV_ROWS_DISABLE) {
+        if (cparams.sgf_enabled) {
+            cparams.auto_fkvr = false;
+        } else if (!LLAMA_KV_ROWS_DISABLE) {
             // a unified cache attends to the cells of each sequence only
             // the k-pool (QSA) selection attends through row lists whenever the cache has a single stream
             cparams.auto_fkvr = (cparams.kv_unified && model.arch != LLM_ARCH_NEMOCHONK) ||
@@ -616,6 +649,18 @@ llama_context::llama_context(
         if (!cparams.kv_offload_dir.empty() && cparams.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT && params.ctx_other == nullptr &&
                 (!memory || memory->n_layers_in_file() == 0)) {
             throw std::runtime_error(std::string("kv_offload_dir is not supported for ") + llm_arch_name(model.arch));
+        }
+
+        if (cparams.sgf_enabled && memory) {
+            sgf_engine = std::make_unique<llama_sgf_engine>(*this);
+            if (sgf_engine->init(model.no_alloc())) {
+                cparams.sgf_engine = sgf_engine.get();
+                memory->sgf_hook   = sgf_engine.get();
+            } else {
+                sgf_engine.reset();
+                cparams.sgf_engine  = nullptr;
+                cparams.sgf_enabled = false;
+            }
         }
     }
 
@@ -2518,7 +2563,44 @@ static bool needs_raw_logits(const llama_ubatch & ubatch, const std::map<llama_s
     return false; // all sequences use backend sampling
 }
 
+void llama_context::set_managed_outputs(
+        size_t n_batch_tokens,
+        const std::vector<std::pair<int32_t, std::vector<float>>> & saved_outputs) {
+    const int32_t n_out   = (int32_t) saved_outputs.size();
+    const size_t  n_vocab = (size_t) model.vocab.n_tokens();
+    if (n_out <= 0) {
+        this->n_outputs = 0;
+        return;
+    }
+
+    output_reserve(n_out);
+    if (output_ids.size() < n_batch_tokens) {
+        output_ids.resize(n_batch_tokens, -1);
+    }
+    std::fill(output_ids.begin(), output_ids.end(), -1);
+    output_swaps.clear();
+
+    for (int32_t r = 0; r < n_out; ++r) {
+        const int32_t orig_idx = saved_outputs[(size_t) r].first;
+        const auto &  vec      = saved_outputs[(size_t) r].second;
+        if (logits.data && vec.size() == n_vocab) {
+            std::memcpy(logits.data + (size_t) r * n_vocab, vec.data(), n_vocab * sizeof(float));
+        }
+        if (orig_idx >= 0 && (size_t) orig_idx < output_ids.size()) {
+            output_ids[(size_t) orig_idx] = r;
+        }
+    }
+    this->n_outputs = (uint32_t) n_out;
+}
+
 int llama_context::decode(const llama_batch_ext & batch_inp) {
+    if (sgf_engine && sgf_engine->is_active() && !cparams.embeddings && cparams.causal_attn && !cparams.training) {
+        return sgf_engine->decode_managed(this, batch_inp);
+    }
+    return decode_internal(batch_inp);
+}
+
+int llama_context::decode_internal(const llama_batch_ext & batch_inp) {
     if (!memory) {
         LLAMA_LOG_DEBUG("%s: cannot decode batches with this context (calling encode() instead)\n", __func__);
         return encode(batch_inp);
@@ -4974,6 +5056,16 @@ llama_context_params llama_context_default_params() {
         /*.ctx_other                   =*/ nullptr,
         /*.lsa_projections             =*/ nullptr,
         /*.lsa_top_k                   =*/ 0,
+        /*.sgf_n_anchor                =*/ 128,
+        /*.sgf_n_wells                 =*/ 384,
+        /*.sgf_n_recalled              =*/ 128,
+        /*.sgf_n_bridge                =*/ 64,
+        /*.sgf_n_window                =*/ 512,
+        /*.sgf_orbital_ram_mb          =*/ 64,
+        /*.sgf_mass_bias               =*/ 1.0f,
+        /*.sgf_orbital_path            =*/ nullptr,
+        /*.sgf_enabled                 =*/ false,
+        /*.sgf_orbital_enabled         =*/ true,
     };
 
     return result;
@@ -5417,6 +5509,10 @@ void llama_memory_clear(llama_memory_t mem, bool data) {
     if (!mem) {
         return;
     }
+    if (mem->sgf_hook) {
+        mem->sgf_hook->on_memory_clear(data);
+        return;
+    }
 
     mem->clear(data);
 }
@@ -5428,6 +5524,9 @@ bool llama_memory_seq_rm(
              llama_pos p1) {
     if (!mem) {
         return true;
+    }
+    if (mem->sgf_hook) {
+        return mem->sgf_hook->on_memory_seq_rm(seq_id, p0, p1);
     }
 
     return mem->seq_rm(seq_id, p0, p1);
@@ -5488,6 +5587,9 @@ llama_pos llama_memory_seq_pos_min(
     if (!mem) {
         return -1;
     }
+    if (mem->sgf_hook) {
+        return mem->sgf_hook->on_memory_seq_pos_min(seq_id);
+    }
 
     return mem->seq_pos_min(seq_id);
 }
@@ -5498,12 +5600,18 @@ llama_pos llama_memory_seq_pos_max(
     if (!mem) {
         return -1;
     }
+    if (mem->sgf_hook) {
+        return mem->sgf_hook->on_memory_seq_pos_max(seq_id);
+    }
 
     return mem->seq_pos_max(seq_id);
 }
 
 bool llama_memory_can_shift(llama_memory_t mem) {
     if (!mem) {
+        return false;
+    }
+    if (mem->sgf_hook) {
         return false;
     }
 
