@@ -1138,9 +1138,22 @@ void llama_context::sched_reserve() {
     // without it that layout costs a full V transpose per layer and token, so recreate the (still empty) memory
     if (fa_auto_disabled && memory) {
         LLAMA_LOG_INFO("%s: flash attention disabled, recreating the memory with transposed V\n", __func__);
+        sgf_engine.reset();
+        cparams.sgf_engine = nullptr;
         mctx.reset();
         memory.reset();
         memory.reset(model.create_memory(params_mem, cparams));
+        if (cparams.sgf_enabled && memory) {
+            sgf_engine = std::make_unique<llama_sgf_engine>(*this);
+            if (sgf_engine->init(model.no_alloc())) {
+                cparams.sgf_engine = sgf_engine.get();
+                memory->sgf_hook   = sgf_engine.get();
+            } else {
+                sgf_engine.reset();
+                cparams.sgf_engine  = nullptr;
+                cparams.sgf_enabled = false;
+            }
+        }
         mctx = memory->init_full();
         if (!mctx) {
             throw std::runtime_error("failed to initialize memory module");
