@@ -103,6 +103,21 @@ struct eval_case {
 static std::vector<eval_case> build_cases(const llama_vocab * vocab, uint32_t target_tokens) {
     std::vector<eval_case> cases;
 
+    // Precompute token counts of each filler block so prompt construction is O(N) instead of O(N^2)
+    size_t topic_toks[6];
+    for (uint32_t i = 0; i < 6; ++i) {
+        topic_toks[i] = std::max<size_t>(1, tokenize_str(vocab, make_filler_block(i), false).size());
+    }
+    auto append_filler_tokens = [&](std::string & dst, size_t budget, uint32_t & blk) {
+        size_t acc = 0;
+        dst.reserve(dst.size() + budget * 6);
+        while (acc < budget) {
+            const uint32_t idx = blk++;
+            dst += make_filler_block(idx);
+            acc += topic_toks[idx % 6];
+        }
+    };
+
     auto pad_to_tokens = [&](const std::string & prefix, const std::string & needle1,
                              const std::string & needle2, const std::string & question) -> std::string {
         const size_t base_toks = tokenize_str(vocab, prefix + needle1 + needle2 + question, true).size();
@@ -110,15 +125,9 @@ static std::vector<eval_case> build_cases(const llama_vocab * vocab, uint32_t ta
 
         std::string seg_a, seg_b, seg_c;
         uint32_t blk = 0;
-        while (tokenize_str(vocab, seg_a, false).size() < filler_budget / 5) {
-            seg_a += make_filler_block(blk++);
-        }
-        while (tokenize_str(vocab, seg_b, false).size() < (filler_budget * 2) / 5) {
-            seg_b += make_filler_block(blk++);
-        }
-        while (tokenize_str(vocab, seg_c, false).size() < (filler_budget * 2) / 5) {
-            seg_c += make_filler_block(blk++);
-        }
+        append_filler_tokens(seg_a, filler_budget / 5, blk);
+        append_filler_tokens(seg_b, (filler_budget * 2) / 5, blk);
+        append_filler_tokens(seg_c, (filler_budget * 2) / 5, blk);
         return prefix + seg_a + "\n" + needle1 + "\n" + seg_b + "\n" + needle2 + "\n" + seg_c + "\n" + question;
     };
 
@@ -167,9 +176,7 @@ static std::vector<eval_case> build_cases(const llama_vocab * vocab, uint32_t ta
         uint32_t blk = 10;
         for (int t = 0; t < 4; ++t) {
             std::string turn_txt = "User: Summarize engineering log batch " + std::to_string(t + 1) + ":\n";
-            while (tokenize_str(vocab, turn_txt, false).size() < per_turn) {
-                turn_txt += make_filler_block(blk++);
-            }
+            append_filler_tokens(turn_txt, per_turn, blk);
             turn_txt += "\nAssistant: Batch " + std::to_string(t + 1) + " logged.\n";
             c.turns.push_back(std::move(turn_txt));
         }

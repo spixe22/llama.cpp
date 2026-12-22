@@ -3143,7 +3143,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params, 
             /* filter_recr       */ std::move(layers.recr));
     }
 
-    if (layers.use_idx) {
+    if (layers.use_idx && !(arch == LLM_ARCH_QWEN4EXP && cparams.sgf_enabled && params.ctx_type == LLAMA_CONTEXT_TYPE_DEFAULT)) {
         llama_memory_i::layer_filter_cb filter_attn_mmap = nullptr;
         if (arch == LLM_ARCH_QWEN4EXP) {
             filter_attn_mmap = [&](int32_t il) {
