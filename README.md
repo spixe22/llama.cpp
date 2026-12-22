@@ -1,4 +1,127 @@
-# llama.cpp
+# llama.cpp (Experimental Research Fork)
+
+> [!IMPORTANT]
+> **Notice & Disclaimer:** This repository is an **unofficial, experimental research fork** of [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp).
+> The author of this fork **claims no ownership, rights, or affiliation** with the original `llama.cpp` or `ggml` projects. All rights, copyrights, and credit for the upstream codebase belong exclusively to the [ggml-org/llama.cpp](https://github.com/ggml-org/llama.cpp) authors and contributors under the [MIT License](LICENSE). All experimental modifications in this fork are provided "as is" under the same MIT License for research and testing purposes.
+
+### Experimental Additions & Usage
+
+#### 1. Semantic Gravity Fields (SGF) — $O(1)$ Fixed-Memory Long Context
+
+> [!WARNING]
+> **SGF is experimental and unstable, and can lose data on long contexts.**
+> - Tier 1 gravitational well merging averages historical keys/values into fixed centroids, which blurs exact strings, numbers, and rare tokens if Tier 2 Orbital Recall misses them or exceeds the per-turn recall budget (`--sgf-recalled`).
+> - In hybrid recurrent architectures (e.g., Gated DeltaNet / Mamba layers), recurrent state layers compress history irreversibly outside SGF's control.
+> - In `llama-server`, multi-slot batching and prompt-cache prefix reuse (`--cache-prompt`) can conflict with shifted SGF KV positions — use `-np 1 --no-cache-prompt`.
+> - Do **not** rely on SGF for lossless or mission-critical long-context workloads.
+
+Two-tier fixed-memory KV architecture (`arXiv:2612.17084v1`, `src/llama-sgf.{h,cpp}`, `tools/sgf-eval`, `tests/test-sgf.cpp`) combining Tier 1 mass-weighted pre-RoPE gist wells (`+beta*ln(M)` bias) with Tier 2 disk-paged Orbital Memory and KV rehydration.
+
+**Run `llama-server` with SGF:**
+```bash
+./build/bin/llama-server \
+  -m models/model.gguf \
+  --sgf \
+  -c 4194304 \
+  -np 1 \
+  --no-cache-prompt \
+  -ngl 99 \
+  --host 127.0.0.1 --port 8080
+```
+
+**Key SGF flags:** `--sgf` / `--no-sgf`, `--sgf-orbital` / `--no-sgf-orbital`, `--sgf-anchor N` (default `128`), `--sgf-wells N` (default `384`), `--sgf-recalled N` (default `128`), `--sgf-bridge N` (default `64`), `--sgf-window N` (default `512`), `--sgf-mass-bias F` (default `1.0`), `--sgf-orbital-ram N` (MiB before disk paging), `--sgf-orbital-path PATH`.
+
+**Run SGF benchmark & unit tests:**
+```bash
+./build/bin/test-sgf
+./build/bin/llama-sgf-eval \
+  -m models/Qwen4-35B-A3B-UD-IQ3_XXS.gguf \
+  --lengths 256000 \
+  --anchor 32 --wells 128 --recalled 96 --bridge 64 --window 256 \
+  -ctk q4_0 -ctv q4_0 -ngl 99 --modes sgf
+```
+
+**Example `llama-sgf-eval` output (Apple Silicon Metal, 768 physical KV cells):**
+```text
+  [sgf_full | L~248801 | deep_passkey      ] PASS | expected='739184' | got='739184.  System Log Archive. Answer factual quer'
+  [sgf_full | L~248801 | state_update_2hop ] PASS | expected='948215' | got='948215 Explanation: active_dispatch_key is an al'
+  [sgf_full | L~249012 | multiturn_recall  ] PASS | expected='582907' | got='582907. User: Which batch number was logged imme'
+=== Semantic Gravity Fields (SGF) Evaluation Summary ===
+| Mode               | Tokens | Phys KV Cells | Compression | KV Mem (MiB) | Accuracy     | Prefill (tok/s) |  Merges | Orbital Recs | Rehydrated |
+| :---               |  ---:  |          ---: |        ---: |         ---: |         ---: |            ---: |    ---: |         ---: |       ---: |
+| sgf_full           | 249012 |           768 |     324.23x |        69.97 | 100.0% (3/3) |           429.8 | 7051280 |         8426 |        487 |
+```
+
+---
+
+#### 2. Distilled / Dynamic Latent Sparse Attention (D-LSA)
+
+Sidecar-projected Ward-clustered sparse token selection (`src/llama-lsa.{h,cpp}`, [docs/lsa.md](docs/lsa.md), `tools/lsa-eval`, `tests/test-lsa.cpp`) with direct `kv_rows` (`src[5]`) FlashAttention indexing for CUDA and Metal, block-diagonal inverse FWHT for Hadamard-rotated KV caches, and integration for `gemma4`, `granite`, `qwen35`, and `qwen35moe`.
+
+**Run `llama-cli` / `llama-server` with a D-LSA sidecar:**
+```bash
+./build/bin/llama-server \
+  -m models/Qwen3.8-27B-UD-Q4_K_M.gguf \
+  --lsa-projections models/qwen_lsa.gguf \
+  --lsa-top-k 2048 \
+  -c 131072 -fa on -fit on -ctk q4_0 -ctv q4_0 \
+  --cache-prompt -np 1
+```
+
+**Run D-LSA unit tests & teacher-forced decode evaluation (`llama-lsa-eval`):**
+```bash
+./build/bin/test-lsa
+
+# 1. Save dense reference logits
+./build/bin/llama-lsa-eval -m models/model.gguf --text corpus.txt \
+  --n-ctx 4096 --n-nat 32 --copy-src 200 --copy-len 48 --save-ref ref.bin
+
+# 2. Evaluate D-LSA sidecar against the dense reference
+./build/bin/llama-lsa-eval -m models/model.gguf --text corpus.txt \
+  --sidecar models/qwen_lsa.gguf --lsa-top-k 512 \
+  --n-ctx 4096 --n-nat 32 --copy-src 200 --copy-len 48 --ref ref.bin
+```
+
+**Example `test-lsa` output:**
+```text
+PASS: Algorithm 1 Ward clustering produced exactly 128 buckets for 1024 tokens
+PASS: All 128 centroids verified unit-norm ||c_b||_2 == 1.0
+Selected 1601 sparse tokens in 62.75 microseconds
+PASS: Block-diagonal Hadamard FWHT (k_rot_dim=64) exact inversion verified (max_diff=1.49e-07)
+PASS: Query-Aware D-LSA retrieved far needle pos=100 (found_query=1, found_null=0)
+ALL LSA UNIT TESTS PASSED SUCCESSFULLY!
+```
+
+---
+
+#### 3. Adaptive Layer Looping & Recurrence Audit
+
+Configurable per-layer recurrent compute profiles for Granite (`src/models/granite.cpp`, `LLAMA_ADAPTIVE_CONFIG`, `LLAMA_LOOP_LAYERS`) and a layerwise recurrence stability audit tool (`tools/recurrence-audit`). See [docs/lsa.md](docs/lsa.md) for all environment variables.
+
+```bash
+# Audit per-layer recurrence stability (outputs JSON with NLL, PPL, KL, Top-1, verdict)
+./build/bin/llama-recurrence-audit \
+  -m models/model.gguf --text corpus.txt \
+  --n-prefill 1024 --n-decode 64 --layer-start 0 --layer-end 39 \
+  --loops 1 --alpha 0.15 --out layerwise_audit.json
+
+# Run with manual per-layer loop recipe (layer:count:alpha)
+LLAMA_LOOP_LAYERS="16:2:0.10,32:1:0.15" ./build/bin/llama-cli -m models/granite.gguf -p "..."
+```
+
+---
+
+#### 4. Hardware Build Preset
+
+`CMakePresets.json` includes `x64-linux-rtx5080-zen5-release` targeting NVIDIA RTX 5080 (`sm_120a`, `GGML_CUDA_FA_ALL_QUANTS`, `GGML_CUDA_GRAPHS`) and Ryzen Zen 5 (`-march=znver5`, AVX-512, OpenMP):
+
+```bash
+cmake --preset x64-linux-rtx5080-zen5-release
+cmake --build build-x64-linux-rtx5080-zen5-release \
+  --target llama-server llama-cli llama-sgf-eval llama-lsa-eval test-sgf test-lsa -j
+```
+
+---
 
 ![llama.cpp](https://raw.githubusercontent.com/ggml-org/llama-brand/refs/heads/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg)
 
