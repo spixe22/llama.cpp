@@ -5,6 +5,12 @@ set -o pipefail
 BIN="./build/bin/llama-cli"
 MODEL="models/Qwen3.5-27B.Q4_K_M.gguf"
 PROMPT='Explain transformers like I'\''m a physicist'
+CHAT_ARGS=(
+  -cnv
+  -st
+  --jinja
+  --reasoning-budget 0
+)
 
 LOG_DIR="./logs"
 mkdir -p "$LOG_DIR"
@@ -73,7 +79,7 @@ run_profile() {
 
 is_known_turbo_blocker() {
   [[ -n "$LAST_LOGFILE" ]] || return 1
-  grep -Eq "requires flash_attn|cannot run the operation \(SET_ROWS\)" "$LAST_LOGFILE"
+  grep -Eq "requires flash_attn|cannot run the operation \(SET_ROWS\)|Failed to parse input" "$LAST_LOGFILE"
 }
 
 run_sanitizer() {
@@ -89,6 +95,7 @@ run_sanitizer() {
   compute-sanitizer --tool memcheck \
     "$BIN" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 36 \
     -c 1536 \
     -b 64 \
@@ -107,6 +114,7 @@ run_sanitizer() {
 run_stable_non_turbo() {
   run_profile "stable_non_turbo" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 35 \
     -c 1024 \
     -b 64 \
@@ -140,11 +148,19 @@ main() {
       ;;
   esac
 
+  log "Проверяю базовый non-turbo chat path перед TurboQuant..."
+  if ! run_stable_non_turbo; then
+    fail "Базовый non-turbo chat path не запустился. TurboQuant пока рано проверять."
+  fi
+
+  log "Базовый non-turbo chat path работает. Перехожу к TurboQuant-профилям."
+
   # Профили от стабильного к агрессивному
   # Для turbo V-cache требуется flash attention.
   # Для turbo KV на CUDA не используем -nkvo: путь без offload падает на SET_ROWS.
   if run_profile "turbo_safe" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 36 \
     -c 1536 \
     -b 64 \
@@ -166,6 +182,7 @@ main() {
 
   if run_profile "turbo_mid" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 40 \
     -c 2048 \
     -b 64 \
@@ -180,6 +197,7 @@ main() {
 
   if run_profile "turbo_fast" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 40 \
     -c 2048 \
     -b 128 \
@@ -194,6 +212,7 @@ main() {
 
   if run_profile "turbo_aggressive" \
     -m "$MODEL" \
+    "${CHAT_ARGS[@]}" \
     -ngl 40 \
     -c 2048 \
     -b 128 \

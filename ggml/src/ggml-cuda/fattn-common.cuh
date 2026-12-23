@@ -76,6 +76,10 @@ static __device__ __forceinline__ uint8_t turbo4_get_index_cuda(const block_turb
     return (raw >> bit_pos) & 0x7;
 }
 
+static __device__ __forceinline__ float turbo4_get_sign_cuda(const block_turbo4_0 & b, const int i) {
+    return (b.signs[i/8] & (1u << (i % 8))) ? 1.0f : -1.0f;
+}
+
 template <int D, int nthreads>
 static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_f16(
     const char * __restrict__ K_c, const void * __restrict__ Q_v, const int * __restrict__ Q_q8 , const void * __restrict__ Q_ds_v) {
@@ -345,13 +349,16 @@ static __device__ __forceinline__ float vec_dot_fattn_vec_KQ_turbo4_0(
         const int8_t * uq = (const int8_t *) &u;
 
         const float norm = __half2float(K_turbo4[ib].norm);
+        const float rnorm = __half2float(K_turbo4[ib].rnorm);
+        const float qjl_scale = (1.2533141f / 128.0f) * rnorm;
         float dot4 = 0.0f;
 
 #pragma unroll
         for (int l = 0; l < 4; ++l) {
             const int i = ii + l;
             const uint8_t idx = turbo4_get_index_cuda(K_turbo4[ib], i);
-            dot4 += turbo_centroid_3bit_cuda(idx) * (float) uq[l];
+            const float val = turbo_centroid_3bit_cuda(idx) + turbo4_get_sign_cuda(K_turbo4[ib], i) * qjl_scale;
+            dot4 += val * (float) uq[l];
         }
 
         const float qd = ((const float2 *) Q_ds_v)[k_KQ_0/nthreads].x;
@@ -677,8 +684,11 @@ static __device__ __forceinline__ void dequantize_V_turbo4_0(const void * __rest
             const int64_t ib = ig / QK_TURBO4;
             const int ii = ig % QK_TURBO4;
             const float norm = __half2float(x[ib].norm);
+            const float rnorm = __half2float(x[ib].rnorm);
+            const float qjl_scale = (1.2533141f / 128.0f) * rnorm;
             const uint8_t idx = turbo4_get_index_cuda(x[ib], ii);
-            ((half *) dst)[l] = __float2half(norm * turbo_centroid_3bit_cuda(idx));
+            const float val = turbo_centroid_3bit_cuda(idx) + turbo4_get_sign_cuda(x[ib], ii) * qjl_scale;
+            ((half *) dst)[l] = __float2half(norm * val);
         }
     } else if constexpr (std::is_same_v<T, float>) {
 #pragma unroll
@@ -687,8 +697,11 @@ static __device__ __forceinline__ void dequantize_V_turbo4_0(const void * __rest
             const int64_t ib = ig / QK_TURBO4;
             const int ii = ig % QK_TURBO4;
             const float norm = __half2float(x[ib].norm);
+            const float rnorm = __half2float(x[ib].rnorm);
+            const float qjl_scale = (1.2533141f / 128.0f) * rnorm;
             const uint8_t idx = turbo4_get_index_cuda(x[ib], ii);
-            ((float *) dst)[l] = norm * turbo_centroid_3bit_cuda(idx);
+            const float val = turbo_centroid_3bit_cuda(idx) + turbo4_get_sign_cuda(x[ib], ii) * qjl_scale;
+            ((float *) dst)[l] = norm * val;
         }
     } else {
         static_assert(std::is_same_v<T, void>, "unsupported type");

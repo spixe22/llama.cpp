@@ -231,13 +231,25 @@ static __device__ void quantize_f32_turbo4_0_block(const float * __restrict__ x,
     const float invn = norm > 1e-12f ? 1.0f / norm : 0.0f;
 
     y->norm = norm;
-    y->rnorm = 0.0f;
     memset(y->qs, 0, sizeof(y->qs));
     memset(y->signs, 0, sizeof(y->signs));
+
+    float residual_sq = 0.0f;
 
     for (int i = 0; i < QK_TURBO4; ++i) {
         const float v = x[i] * invn;
         const uint8_t idx = nearest_centroid_3bit_cuda(v) & 0x7;
+        const float recon =
+            (idx == 0 ? -0.197220f :
+            (idx == 1 ? -0.111299f :
+            (idx == 2 ? -0.060253f :
+            (idx == 3 ? -0.026873f :
+            (idx == 4 ?  0.026873f :
+            (idx == 5 ?  0.060253f :
+            (idx == 6 ?  0.111299f :  0.197220f)))))));
+
+        const float residual = v - recon;
+        residual_sq += residual * residual;
 
         const int bit_offset = i * 3;
         const int byte_idx = bit_offset / 8;
@@ -249,10 +261,12 @@ static __device__ void quantize_f32_turbo4_0_block(const float * __restrict__ x,
             y->qs[byte_idx + 1] |= (uint8_t) (val >> (8 - bit_pos));
         }
 
-        if (v >= 0.0f) {
+        if (residual >= 0.0f) {
             y->signs[i / 8] |= (1u << (i % 8));
         }
     }
+
+    y->rnorm = sqrtf(residual_sq);
 }
 
 // Wrapper functions for cpy.cu compatibility
