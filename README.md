@@ -6,7 +6,17 @@
 
 ### Experimental Additions & Usage
 
+<p align="center">
+  <img src="media/fork-overview.gif" alt="spixe22/llama.cpp Experimental KV & Attention Engines Overview" width="100%" />
+</p>
+
+> For full training scripts, reproducible benchmark harnesses, and real-world HumanEval / CRUXEval-O reports, see the companion lab repository: **[spixe22/TurboLab](https://github.com/spixe22/TurboLab)**.
+
 #### 1. Semantic Gravity Fields (SGF) — $O(1)$ Fixed-Memory Long Context
+
+<p align="center">
+  <img src="media/fork-sgf-orbital.gif" alt="SGF Fixed-Memory O(1) Context Architecture" width="100%" />
+</p>
 
 > [!WARNING]
 > **SGF is experimental and unstable, and can lose data on long contexts.**
@@ -55,6 +65,10 @@ Two-tier fixed-memory KV architecture (`arXiv:2612.17084v1`, `src/llama-sgf.{h,c
 ---
 
 #### 2. Distilled / Dynamic Latent Sparse Attention (D-LSA)
+
+<p align="center">
+  <img src="media/fork-dlsa-128k.gif" alt="D-LSA Sparse Attention at 128k Context" width="100%" />
+</p>
 
 Sidecar-projected Ward-clustered sparse token selection (`src/llama-lsa.{h,cpp}`, [docs/lsa.md](docs/lsa.md), `tools/lsa-eval`, `tests/test-lsa.cpp`) with direct `kv_rows` (`src[5]`) FlashAttention indexing for CUDA and Metal, block-diagonal inverse FWHT for Hadamard-rotated KV caches, and integration for `gemma4`, `granite`, `qwen35`, and `qwen35moe`.
 
