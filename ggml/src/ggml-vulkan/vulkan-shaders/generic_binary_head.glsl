@@ -1,7 +1,6 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 
-#include "rte.glsl"
 #include "utils.glsl"
 #if RMS_NORM_ROPE_FUSION
 #include "rope_params.glsl"
@@ -17,6 +16,10 @@ layout (push_constant) uniform parameter
     float param1; float param2; int param3;
 #if RMS_NORM_ROPE_FUSION
     rope_params rope;
+#endif
+#ifdef EPILOGUE
+    // element offsets into the tensors a generated epilogue reads and writes (see store_hook.glsl)
+    uint epilogue_offs[EPILOGUE_NUM_SLOTS];
 #endif
 } p;
 

@@ -3,8 +3,13 @@
 #include "llama.h"
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #define LLAMA_MAX_SEQ 256
+
+struct llama_lsa_bucket_cache;
+struct llama_sgf_engine;
 
 struct llama_cparams {
     uint32_t n_ctx;           // context size used during inference
@@ -12,8 +17,14 @@ struct llama_cparams {
     uint32_t n_batch;
     uint32_t n_ubatch;
     uint32_t n_seq_max;
+    uint32_t n_rs_seq;        // number of recurrent-state snapshots per seq for rollback
+    bool     rs_replay;       // roll back by replaying kept tokens instead of keeping n_rs_seq snapshots
+    uint32_t n_outputs_max;   // max outputs supported by the context
+    uint32_t n_outputs_max_per_seq;
     int32_t  n_threads;       // number of threads to use for generation
     int32_t  n_threads_batch; // number of threads to use for batch processing
+
+    int32_t  nextn_layer_offset = 0;
 
     float rope_freq_base;
     float rope_freq_scale;
@@ -27,21 +38,67 @@ struct llama_cparams {
     float yarn_beta_slow;
 
     bool embeddings;
+    bool embeddings_input_dev;
+    bool embeddings_nextn;        // also extract the hidden state before the final output norm
+    bool embeddings_nextn_masked; // extract for only rows where batch.logits != 0
     bool causal_attn;
     bool offload_kqv;
     bool flash_attn;
     bool auto_fa;
-    bool fused_gdn_ar;       // use fused gated delta net (autoregressive)
-    bool fused_gdn_ch;       // use fused gated delta net (chunked)
-    bool auto_fgdn;
+    bool fused_dsv4_hc_pre;
+    bool fused_dsv4_hc_comb;
+    bool fused_dsv4_hc_post;
+    bool auto_fhc;
+    bool fused_top_k_mask;   // use fused top-k sparse attention mask
+    bool auto_ftkm;
+    bool fused_conv_2d_dw;   // use the direct depthwise conv instead of im2col + mul_mat
+    bool auto_fcdw;
+    bool fused_kv_rows;      // flash attention over K/V row lists (ggml_flash_attn_ext_rows): per-sequence cells of a unified cache, k-pool selections
+    bool auto_fkvr;
     bool no_perf;
-    bool warmup;
     bool op_offload;
     bool kv_unified;
+    bool kv_quantized;       // quantized K or V cache: the cache may rotate Q/K/V and the attention output
     bool pipeline_parallel;
+    bool training;           // set by llama_opt_init()
+    bool moe_random_routing; // benchmark only: random expert ids in the MoE GEMMs
 
+    size_t moe_cache_size;
+    float  moe_cache_cpu_share;
+
+    std::string kv_offload_dir; // K/V of the sparse attention layers in a mapped file in this dir, empty = off
+
+    std::vector<bool> embeddings_layer_inp; // [n_layer()] extract input embeddings for layer
+    bool embeddings_layer_inp_dev;  // write enabled layer inputs to a device buffer instead of host
+    bool embeddings_layer_inp_attn; // extract the input of the layer's attention instead of the layer input
+    bool embeddings_nextn_dev;      // write the unmasked h_nextn rows to a device buffer instead of host, see llama_set_embeddings_nextn_dev()
+
+    enum llama_context_type ctx_type;
+    enum llama_rope_scaling_type rope_scaling_type;
     enum llama_pooling_type pooling_type;
 
     ggml_backend_sched_eval_callback cb_eval;
     void * cb_eval_user_data;
+
+    llama_context * ctx_other;
+
+    // context whose h_nextn device buffer holds the state rows of a batch, see llama_set_ctx_state_src()
+    llama_context * ctx_state_src;
+
+    std::string lsa_projections;
+    int32_t     lsa_top_k = 0;
+    llama_lsa_bucket_cache * lsa_cache = nullptr;
+
+    bool        sgf_enabled           = false;
+    bool        sgf_orbital_enabled   = true;
+    uint32_t    sgf_n_anchor          = 128;
+    uint32_t    sgf_n_wells           = 384;
+    uint32_t    sgf_n_recalled        = 128;
+    uint32_t    sgf_n_bridge          = 64;
+    uint32_t    sgf_n_window          = 512;
+    uint32_t    sgf_kv_size_phys      = 0;
+    float       sgf_mass_bias         = 1.0f;
+    size_t      sgf_orbital_ram_bytes = 64ull * 1024ull * 1024ull;
+    std::string sgf_orbital_path;
+    llama_sgf_engine * sgf_engine     = nullptr;
 };
